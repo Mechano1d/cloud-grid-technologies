@@ -10,6 +10,7 @@
     <ProjectReference Include="..\OnlineBanking.Module.Clients\OnlineBanking.Module.Clients.csproj" />
     <ProjectReference Include="..\OnlineBanking.Module.Accounts\OnlineBanking.Module.Accounts.csproj" />
     <ProjectReference Include="..\OnlineBanking.Module.Transactions\OnlineBanking.Module.Transactions.csproj" />
+    <ProjectReference Include="..\OnlineBanking.Module.Notifications\OnlineBanking.Module.Notifications.csproj" />
   </ItemGroup>
 
 </Project>

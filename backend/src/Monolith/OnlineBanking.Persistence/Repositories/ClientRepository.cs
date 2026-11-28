@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using OnlineBanking.Module.Clients.Application.Abstractions;
 using OnlineBanking.Module.Clients.Domain;
+using OnlineBanking.Shared.Contracts;
 
 namespace OnlineBanking.Persistence.Repositories;
 
@@ -17,6 +18,16 @@ internal sealed class ClientRepository(OnlineBankingDbContext dbContext) : IClie
 
     public Task<bool> IsActiveAsync(Guid id, CancellationToken cancellationToken = default) =>
         dbContext.Clients.AnyAsync(c => c.Id == id && c.Status == ClientStatus.Active, cancellationToken);
+
+    public Task<ClientStatusSnapshot?> GetStatusSnapshotAsync(Guid id, CancellationToken cancellationToken = default) =>
+        dbContext.Clients
+            .AsNoTracking()
+            .Where(c => c.Id == id)
+            .Select(c => new ClientStatusSnapshot(
+                c.Id,
+                c.Status == ClientStatus.Active,
+                c.KycStatus == KycStatus.Verified))
+            .FirstOrDefaultAsync(cancellationToken);
 
     public Task<Client?> GetByEmailAsync(string normalizedEmail, CancellationToken cancellationToken = default) =>
         dbContext.Clients.AsNoTracking().FirstOrDefaultAsync(c => c.Email == normalizedEmail, cancellationToken);
@@ -49,7 +60,7 @@ internal sealed class ClientRepository(OnlineBankingDbContext dbContext) : IClie
         }
         catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
         {
-            foreach (var entry in dbContext.ChangeTracker.Entries<Client>()
+            foreach (var entry in dbContext.ChangeTracker.Entries()
                          .Where(e => e.State == EntityState.Added)
                          .ToList())
             {
