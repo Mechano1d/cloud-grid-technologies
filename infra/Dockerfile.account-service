@@ -25,14 +25,14 @@ RUN dotnet publish backend/src/Services/AccountService/OnlineBanking.AccountServ
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
 WORKDIR /app
 
-COPY --from=build --chown=$APP_UID:$APP_UID /app/publish .
+COPY --from=build /app/publish .
 
 ENV ASPNETCORE_HTTP_PORTS=8080
 EXPOSE 8080
 USER $APP_UID
 STOPSIGNAL SIGTERM
 
-HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
     CMD ["dotnet", "OnlineBanking.AccountService.dll", "--healthcheck"]
 
 ENTRYPOINT ["dotnet", "OnlineBanking.AccountService.dll"]

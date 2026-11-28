@@ -51,5 +51,13 @@ services:
 networks:
   app_net:
     internal: false
-  data_net:
+  clients_data_net:
+    internal: false
+  accounts_data_net:
+    internal: false
+  transactions_data_net:
+    internal: false
+  notifications_data_net:
+    internal: false
+  mq_net:
     internal: false

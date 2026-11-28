@@ -8,18 +8,19 @@ services:
   postgres-clients:
     image: postgres:17-alpine
     restart: unless-stopped
+    command: ["postgres", "-c", "shared_buffers=32MB", "-c", "max_connections=75", "-c", "work_mem=2MB"]
     environment:
       POSTGRES_DB: ${CLIENTS_DB:-online_banking_clients}
-      POSTGRES_USER: ${POSTGRES_USER:-banking_user}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_USER: ${CLIENTS_DB_USER:-${POSTGRES_USER:-banking_user}}
+      POSTGRES_PASSWORD: ${CLIENTS_DB_PASSWORD:-${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}}
     expose:
       - "5432"
     volumes:
       - postgres_clients_data:/var/lib/postgresql/data
     networks:
-      - data_net
+      - clients_data_net
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-banking_user} -d ${CLIENTS_DB:-online_banking_clients}"]
+      test: ["CMD-SHELL", "pg_isready -U ${CLIENTS_DB_USER:-${POSTGRES_USER:-banking_user}} -d ${CLIENTS_DB:-online_banking_clients}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -34,18 +35,19 @@ services:
   postgres-accounts:
     image: postgres:17-alpine
     restart: unless-stopped
+    command: ["postgres", "-c", "shared_buffers=32MB", "-c", "max_connections=75", "-c", "work_mem=2MB"]
     environment:
       POSTGRES_DB: ${ACCOUNTS_DB:-online_banking_accounts}
-      POSTGRES_USER: ${POSTGRES_USER:-banking_user}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_USER: ${ACCOUNTS_DB_USER:-${POSTGRES_USER:-banking_user}}
+      POSTGRES_PASSWORD: ${ACCOUNTS_DB_PASSWORD:-${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}}
     expose:
       - "5432"
     volumes:
       - postgres_accounts_data:/var/lib/postgresql/data
     networks:
-      - data_net
+      - accounts_data_net
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-banking_user} -d ${ACCOUNTS_DB:-online_banking_accounts}"]
+      test: ["CMD-SHELL", "pg_isready -U ${ACCOUNTS_DB_USER:-${POSTGRES_USER:-banking_user}} -d ${ACCOUNTS_DB:-online_banking_accounts}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -60,18 +62,19 @@ services:
   postgres-transactions:
     image: postgres:17-alpine
     restart: unless-stopped
+    command: ["postgres", "-c", "shared_buffers=32MB", "-c", "max_connections=75", "-c", "work_mem=2MB"]
     environment:
       POSTGRES_DB: ${TRANSACTIONS_DB:-online_banking_transactions}
-      POSTGRES_USER: ${POSTGRES_USER:-banking_user}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_USER: ${TRANSACTIONS_DB_USER:-${POSTGRES_USER:-banking_user}}
+      POSTGRES_PASSWORD: ${TRANSACTIONS_DB_PASSWORD:-${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}}
     expose:
       - "5432"
     volumes:
       - postgres_transactions_data:/var/lib/postgresql/data
     networks:
-      - data_net
+      - transactions_data_net
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-banking_user} -d ${TRANSACTIONS_DB:-online_banking_transactions}"]
+      test: ["CMD-SHELL", "pg_isready -U ${TRANSACTIONS_DB_USER:-${POSTGRES_USER:-banking_user}} -d ${TRANSACTIONS_DB:-online_banking_transactions}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -86,18 +89,19 @@ services:
   postgres-notifications:
     image: postgres:17-alpine
     restart: unless-stopped
+    command: ["postgres", "-c", "shared_buffers=32MB", "-c", "max_connections=75", "-c", "work_mem=2MB"]
     environment:
       POSTGRES_DB: ${NOTIFICATIONS_DB:-online_banking_notifications}
-      POSTGRES_USER: ${POSTGRES_USER:-banking_user}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_USER: ${NOTIFICATIONS_DB_USER:-${POSTGRES_USER:-banking_user}}
+      POSTGRES_PASSWORD: ${NOTIFICATIONS_DB_PASSWORD:-${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}}
     expose:
       - "5432"
     volumes:
       - postgres_notifications_data:/var/lib/postgresql/data
     networks:
-      - data_net
+      - notifications_data_net
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-banking_user} -d ${NOTIFICATIONS_DB:-online_banking_notifications}"]
+      test: ["CMD-SHELL", "pg_isready -U ${NOTIFICATIONS_DB_USER:-${POSTGRES_USER:-banking_user}} -d ${NOTIFICATIONS_DB:-online_banking_notifications}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -121,7 +125,7 @@ services:
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
     networks:
-      - data_net
+      - mq_net
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 10s
@@ -143,7 +147,7 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
       ASPNETCORE_HTTP_PORTS: "8080"
-      ConnectionStrings__Default: Host=postgres-clients;Port=5432;Database=${CLIENTS_DB:-online_banking_clients};Username=${POSTGRES_USER:-banking_user};Password=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      ConnectionStrings__Default: Host=postgres-clients;Port=5432;Database=${CLIENTS_DB:-online_banking_clients};Username=${CLIENTS_DB_USER:-${POSTGRES_USER:-banking_user}};Password=${CLIENTS_DB_PASSWORD:-${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}};Maximum Pool Size=20
       Jwt__Issuer: ${JWT_ISSUER:-OnlineBanking.Api}
       Jwt__Audience: ${JWT_AUDIENCE:-OnlineBanking.Web}
       Jwt__SecretKey: ${JWT_SECRET_KEY:?JWT_SECRET_KEY is required}
@@ -167,7 +171,8 @@ services:
         condition: service_healthy
     networks:
       - app_net
-      - data_net
+      - clients_data_net
+      - mq_net
     deploy:
       resources:
         limits:
@@ -183,7 +188,7 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
       ASPNETCORE_HTTP_PORTS: "8080"
-      ConnectionStrings__Default: Host=postgres-accounts;Port=5432;Database=${ACCOUNTS_DB:-online_banking_accounts};Username=${POSTGRES_USER:-banking_user};Password=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      ConnectionStrings__Default: Host=postgres-accounts;Port=5432;Database=${ACCOUNTS_DB:-online_banking_accounts};Username=${ACCOUNTS_DB_USER:-${POSTGRES_USER:-banking_user}};Password=${ACCOUNTS_DB_PASSWORD:-${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}};Maximum Pool Size=20
       Jwt__Issuer: ${JWT_ISSUER:-OnlineBanking.Api}
       Jwt__Audience: ${JWT_AUDIENCE:-OnlineBanking.Web}
       Jwt__SecretKey: ${JWT_SECRET_KEY:?JWT_SECRET_KEY is required}
@@ -210,7 +215,8 @@ services:
         condition: service_healthy
     networks:
       - app_net
-      - data_net
+      - accounts_data_net
+      - mq_net
     deploy:
       resources:
         limits:
@@ -226,7 +232,7 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
       ASPNETCORE_HTTP_PORTS: "8080"
-      ConnectionStrings__Default: Host=postgres-transactions;Port=5432;Database=${TRANSACTIONS_DB:-online_banking_transactions};Username=${POSTGRES_USER:-banking_user};Password=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      ConnectionStrings__Default: Host=postgres-transactions;Port=5432;Database=${TRANSACTIONS_DB:-online_banking_transactions};Username=${TRANSACTIONS_DB_USER:-${POSTGRES_USER:-banking_user}};Password=${TRANSACTIONS_DB_PASSWORD:-${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}};Maximum Pool Size=20
       Jwt__Issuer: ${JWT_ISSUER:-OnlineBanking.Api}
       Jwt__Audience: ${JWT_AUDIENCE:-OnlineBanking.Web}
       Jwt__SecretKey: ${JWT_SECRET_KEY:?JWT_SECRET_KEY is required}
@@ -256,7 +262,8 @@ services:
         condition: service_healthy
     networks:
       - app_net
-      - data_net
+      - transactions_data_net
+      - mq_net
     deploy:
       resources:
         limits:
@@ -272,7 +279,7 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
       ASPNETCORE_HTTP_PORTS: "8080"
-      ConnectionStrings__Default: Host=postgres-notifications;Port=5432;Database=${NOTIFICATIONS_DB:-online_banking_notifications};Username=${POSTGRES_USER:-banking_user};Password=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      ConnectionStrings__Default: Host=postgres-notifications;Port=5432;Database=${NOTIFICATIONS_DB:-online_banking_notifications};Username=${NOTIFICATIONS_DB_USER:-${POSTGRES_USER:-banking_user}};Password=${NOTIFICATIONS_DB_PASSWORD:-${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}};Maximum Pool Size=20
       Jwt__Issuer: ${JWT_ISSUER:-OnlineBanking.Api}
       Jwt__Audience: ${JWT_AUDIENCE:-OnlineBanking.Web}
       Jwt__SecretKey: ${JWT_SECRET_KEY:?JWT_SECRET_KEY is required}
@@ -299,7 +306,8 @@ services:
         condition: service_healthy
     networks:
       - app_net
-      - data_net
+      - notifications_data_net
+      - mq_net
     deploy:
       resources:
         limits:
@@ -372,6 +380,18 @@ networks:
   app_net:
     driver: bridge
     internal: true
-  data_net:
+  clients_data_net:
+    driver: bridge
+    internal: true
+  accounts_data_net:
+    driver: bridge
+    internal: true
+  transactions_data_net:
+    driver: bridge
+    internal: true
+  notifications_data_net:
+    driver: bridge
+    internal: true
+  mq_net:
     driver: bridge
     internal: true
