@@ -41,23 +41,64 @@ Core domain: **Clients + Accounts + Transfers**, extended with **Notifications**
 │   │   │   ├── OnlineBanking.Persistence/
 │   │   │   ├── OnlineBanking.Module.Clients/
 │   │   │   ├── OnlineBanking.Module.Accounts/
-│   │   │   └── OnlineBanking.Module.Transactions/
+│   │   │   ├── OnlineBanking.Module.Transactions/
+│   │   │   └── OnlineBanking.Module.Notifications/
 │   │   └── Services/                     # Lab 2+ workers & Lab 3+ microservices
+│   │       └── NotificationWorker/       # Idempotent RabbitMQ consumer & DLQ handler
 │   └── tests/
 │       ├── OnlineBanking.UnitTests/      # Domain + NetArchTest boundary tests
 │       └── OnlineBanking.IntegrationTests/ # WebApplicationFactory + Testcontainers PostgreSQL
 ├── frontend/                             # R2: Web UI client
 ├── load-tests/                           # R2: k6 / Locust benchmark scripts & results
-├── gateway/                              # R4: nginx / API Gateway configuration (Lab 2+)
-├── infra/                                # R3 + R4: docker, k8s, terraform, monitoring
+├── gateway/                              # R4: nginx reverse proxy / API Gateway
+├── infra/                                # R3 + R4: Dockerfiles, k8s, terraform, monitoring
 ├── docs/
-│   ├── openapi/                          # Shared API contracts (start here for parallel work)
-│   ├── architecture/                     # Diagrams & ADRs (ADR-001)
+│   ├── openapi/                          # Shared API contracts (lab1-monolith.yaml, lab2-monolith.yaml)
+│   ├── architecture/                     # ADRs & specs (001-backend-architecture.md, lab2-domain-spec.md)
 │   ├── database/                         # Idempotent PostgreSQL migration SQL scripts
 │   ├── reports/                          # Team lab reports
 │   └── ai-logs/                          # Transparent AI usage logs per role
+├── docker-compose.yml                    # Segmented 6-container Lab 2 stack
+├── docker-compose.debug.yml              # Optional local debug port exposure override
 └── .env.example                          # Environment variable contract
 ```
+
+## Quick Start (Lab 2 — Multi-Container Stack via Docker Compose)
+
+Prerequisites: Docker Engine + Docker Compose v2.
+
+1. Create a local environment file from `.env.example` (customize secrets before non-local use):
+
+```bash
+cp .env.example .env
+```
+
+2. Build and start all 6 linked containers (`gateway`, `frontend`, `app`, `notification-worker`, `postgres`, `rabbitmq`) across 3 segmented networks (`edge_net`, `app_net`, `data_net`):
+
+```bash
+docker compose up --build
+```
+
+3. Optional local debug ports (`postgres:5432`, RabbitMQ Management UI `http://localhost:15672`, direct API `8081`, worker `8082`):
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.debug.yml up --build
+```
+
+4. Verify gateway, API (PostgreSQL + RabbitMQ), and NotificationWorker health checks:
+
+```bash
+curl http://localhost:8080/health
+curl http://localhost:8080/worker-health
+```
+
+5. Smoke-test end-to-end event flow (`POST /api/v1/transactions/transfers` -> `transactions.outbox_messages` -> RabbitMQ `onlinebanking.events` -> `NotificationWorker` -> `GET /api/v1/notifications` & `GET /api/v1/accounts/{accountId}/aggregates`):
+   - Open `http://localhost:8080` in a browser (React SPA proxied by nginx gateway) or `http://localhost:8080/scalar/v1` (in `Development`).
+   - Demo accounts seeded in `Development`: `alice@onlinebanking.local` / `Client#2026!`, `bob@onlinebanking.local` / `Client#2026!`, `admin@onlinebanking.local` / `Admin#2026!`.
+
+- Lab 2 Domain, 15-Table DB & Event Spec: `docs/architecture/lab2-domain-spec.md`
+- Lab 2 OpenAPI Contract: `docs/openapi/lab2-monolith.yaml`
+- Lab 2 Idempotent SQL DDL: `docs/database/lab2-migrations.sql`
 
 ## Quick Start (Backend — .NET 10 + PostgreSQL)
 
