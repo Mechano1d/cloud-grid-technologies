@@ -26,6 +26,9 @@
     <ProjectReference Include="..\..\src\Monolith\OnlineBanking.Module.Accounts\OnlineBanking.Module.Accounts.csproj" />
     <ProjectReference Include="..\..\src\Monolith\OnlineBanking.Module.Transactions\OnlineBanking.Module.Transactions.csproj" />
     <ProjectReference Include="..\..\src\Monolith\OnlineBanking.Module.Notifications\OnlineBanking.Module.Notifications.csproj" />
+    <ProjectReference Include="..\..\src\Services\NotificationWorker\OnlineBanking.NotificationWorker.csproj">
+      <Aliases>NotificationWorker</Aliases>
+    </ProjectReference>
   </ItemGroup>
 
 </Project>

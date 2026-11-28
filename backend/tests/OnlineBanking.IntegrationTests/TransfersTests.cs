@@ -280,4 +280,74 @@ public sealed class TransfersTests(BankingApiFactory factory) : IAsyncLifetime
         Assert.Equal(1100.00m, finalB.Balance);
         Assert.Equal(2000.00m, finalA.Balance + finalB.Balance);
     }
+
+    [Fact]
+    public async Task FailedTransfer_ToClosedAccountOrOverFee_PreservesSenderBalanceAndCreatesNoDebitEntries()
+    {
+        var senderAuth = await factory.RegisterClientAsync(Guid.NewGuid().ToString("N")[..10]);
+        var recipientAuth = await factory.RegisterClientAsync(Guid.NewGuid().ToString("N")[..10]);
+
+        using var senderClient = factory.CreateAuthorizedClient(senderAuth.AccessToken);
+        using var recipientClient = factory.CreateAuthorizedClient(recipientAuth.AccessToken);
+
+        var fromAcc = await (await senderClient.PostAsJsonAsync(
+            new Uri("/api/v1/accounts", UriKind.Relative),
+            new { currency = "UAH", initialDeposit = 12_000.00m }))
+            .Content.ReadFromJsonAsync<AccountPayload>(BankingApiFactory.JsonOptions);
+
+        var activeToAcc = await (await recipientClient.PostAsJsonAsync(
+            new Uri("/api/v1/accounts", UriKind.Relative),
+            new { currency = "UAH", initialDeposit = 0.00m }))
+            .Content.ReadFromJsonAsync<AccountPayload>(BankingApiFactory.JsonOptions);
+
+        var closedToAcc = await (await recipientClient.PostAsJsonAsync(
+            new Uri("/api/v1/accounts", UriKind.Relative),
+            new { currency = "UAH", initialDeposit = 0.00m }))
+            .Content.ReadFromJsonAsync<AccountPayload>(BankingApiFactory.JsonOptions);
+
+        Assert.NotNull(fromAcc);
+        Assert.NotNull(activeToAcc);
+        Assert.NotNull(closedToAcc);
+
+        var closeRes = await recipientClient.PostAsync(
+            new Uri($"/api/v1/accounts/{closedToAcc.Id}/close", UriKind.Relative),
+            null);
+        Assert.Equal(HttpStatusCode.OK, closeRes.StatusCode);
+
+        var closedDestFail = await senderClient.PostAsJsonAsync(
+            new Uri("/api/v1/transactions/transfers", UriKind.Relative),
+            new { fromAccountId = fromAcc.Id, toIban = closedToAcc.Iban, amount = 100.00m, description = "Closed dest" });
+        Assert.Equal(HttpStatusCode.Conflict, closedDestFail.StatusCode);
+
+        var feeOverBalanceFail = await senderClient.PostAsJsonAsync(
+            new Uri("/api/v1/transactions/transfers", UriKind.Relative),
+            new { fromAccountId = fromAcc.Id, toIban = activeToAcc.Iban, amount = 12_000.00m, description = "Over with fee" });
+        Assert.Equal(HttpStatusCode.Conflict, feeOverBalanceFail.StatusCode);
+        var feeProblem = await feeOverBalanceFail.Content.ReadFromJsonAsync<ProblemPayload>(BankingApiFactory.JsonOptions);
+        Assert.Equal("Accounts.InsufficientFunds", feeProblem?.Code);
+
+        var senderAfter = await senderClient.GetFromJsonAsync<AccountPayload>(
+            new Uri($"/api/v1/accounts/{fromAcc.Id}", UriKind.Relative),
+            BankingApiFactory.JsonOptions);
+        var recipientAfter = await recipientClient.GetFromJsonAsync<AccountPayload>(
+            new Uri($"/api/v1/accounts/{activeToAcc.Id}", UriKind.Relative),
+            BankingApiFactory.JsonOptions);
+
+        Assert.NotNull(senderAfter);
+        Assert.NotNull(recipientAfter);
+        Assert.Equal(12_000.00m, senderAfter.Balance);
+        Assert.Equal(0.00m, recipientAfter.Balance);
+
+        var ledger = await senderClient.GetFromJsonAsync<BalanceLedgerPagePayload>(
+            new Uri($"/api/v1/accounts/{fromAcc.Id}/ledger?page=1&pageSize=20", UriKind.Relative),
+            BankingApiFactory.JsonOptions);
+        Assert.NotNull(ledger);
+        Assert.DoesNotContain(ledger.Items, e => e.EntryType is "Debit" or "Fee");
+
+        var txHistory = await senderClient.GetFromJsonAsync<TransactionPagePayload>(
+            new Uri($"/api/v1/transactions?accountId={fromAcc.Id}&page=1&pageSize=20", UriKind.Relative),
+            BankingApiFactory.JsonOptions);
+        Assert.NotNull(txHistory);
+        Assert.Equal(2, txHistory.Items.Count(t => t.Status == "Failed"));
+    }
 }

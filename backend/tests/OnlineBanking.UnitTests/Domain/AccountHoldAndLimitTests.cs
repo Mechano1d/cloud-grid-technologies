@@ -64,4 +64,38 @@ public sealed class AccountHoldAndLimitTests
         Assert.Equal(120_000m, limit.SingleTransferLimit);
         Assert.Equal(300_000m, limit.DailyTransferLimit);
     }
+
+    [Fact]
+    public void AdminFreeze_CannotBeUnfrozenByClient_ButCanBeUnfrozenByAdmin()
+    {
+        var account = Account.Open(Guid.NewGuid(), ValidIban, Currency.UAH, 500m, Now).Value;
+
+        Assert.True(account.Freeze("AML hold", frozenByAdmin: true).IsSuccess);
+        Assert.True(account.FrozenByAdmin);
+
+        var clientAttempt = account.Unfreeze(isAdmin: false);
+        Assert.True(clientAttempt.IsFailure);
+        Assert.Equal("Accounts.AdminFreezeRequired", clientAttempt.Error.Code);
+        Assert.Equal(AccountStatus.Frozen, account.Status);
+
+        var adminAttempt = account.Unfreeze(isAdmin: true);
+        Assert.True(adminAttempt.IsSuccess);
+        Assert.Equal(AccountStatus.Active, account.Status);
+        Assert.False(account.FrozenByAdmin);
+    }
+
+    [Fact]
+    public void AccountHold_CaptureWhenExpired_FailsAndCanBeMarkedExpired()
+    {
+        var hold = AccountHold.Create(Guid.NewGuid(), 100m, "Pending auth", Now, Now.AddMinutes(10)).Value;
+
+        var expiredCapture = hold.Capture(Now.AddMinutes(15));
+        Assert.True(expiredCapture.IsFailure);
+        Assert.Equal("Accounts.HoldExpired", expiredCapture.Error.Code);
+        Assert.Equal(HoldStatus.Active, hold.Status);
+
+        var expireResult = hold.Expire(Now.AddMinutes(15));
+        Assert.True(expireResult.IsSuccess);
+        Assert.Equal(HoldStatus.Expired, hold.Status);
+    }
 }

@@ -71,4 +71,28 @@ public sealed class ClientKycAndSessionTests
         Assert.Equal(ClientStatus.Blocked, history.NewStatus);
         Assert.Equal("Fraud investigation", history.Reason);
     }
+
+    [Fact]
+    public void KycLifecycle_RejectsDoubleSubmitWhenPending_AndPreventsVerifiedDowngrade()
+    {
+        var client = Client.Create(
+            "Andrii Bondar",
+            "andrii@example.com",
+            "+380671234568",
+            new DateOnly(1995, 2, 14),
+            "9876543210",
+            "hashed",
+            Now).Value;
+
+        Assert.True(client.MarkKycPending(Now.AddMinutes(1)).IsSuccess);
+        var duplicatePending = client.MarkKycPending(Now.AddMinutes(2));
+        Assert.True(duplicatePending.IsFailure);
+        Assert.Equal("Clients.KycAlreadyPending", duplicatePending.Error.Code);
+
+        Assert.True(client.ApplyKycDecision(true, Now.AddMinutes(3)).IsSuccess);
+        var downgrade = client.ApplyKycDecision(false, Now.AddMinutes(4));
+        Assert.True(downgrade.IsFailure);
+        Assert.Equal(ErrorType.Conflict, downgrade.Error.Type);
+        Assert.Equal(KycStatus.Verified, client.KycStatus);
+    }
 }

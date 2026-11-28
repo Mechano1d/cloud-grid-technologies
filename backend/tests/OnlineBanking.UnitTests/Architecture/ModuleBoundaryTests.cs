@@ -1,3 +1,5 @@
+extern alias NotificationWorker;
+
 using System.Reflection;
 using NetArchTest.Rules;
 using OnlineBanking.Module.Accounts.Domain;
@@ -18,6 +20,8 @@ public sealed class ModuleBoundaryTests
     private static readonly Assembly InfrastructureAssembly = Assembly.Load("OnlineBanking.Infrastructure");
     private static readonly Assembly PersistenceAssembly = Assembly.Load("OnlineBanking.Persistence");
     private static readonly Assembly ApiAssembly = typeof(Program).Assembly;
+    private static readonly Assembly NotificationWorkerAssembly =
+        typeof(NotificationWorker::OnlineBanking.NotificationWorker.Services.NotificationEventProcessor).Assembly;
 
     private static readonly Assembly[] AllMonolithAssemblies =
     [
@@ -28,7 +32,8 @@ public sealed class ModuleBoundaryTests
         AccountsAssembly,
         TransactionsAssembly,
         NotificationsAssembly,
-        ApiAssembly
+        ApiAssembly,
+        NotificationWorkerAssembly
     ];
 
     [Fact]
@@ -110,6 +115,22 @@ public sealed class ModuleBoundaryTests
                 "OnlineBanking.Module.Accounts",
                 "OnlineBanking.Module.Transactions",
                 "OnlineBanking.Persistence")
+            .GetResult();
+
+        Assert.True(result.IsSuccessful, FormatFailingTypes(result));
+    }
+
+    [Fact]
+    public void NotificationWorker_MustNotDependOnPersistenceOrUnrelatedModules()
+    {
+        var result = Types.InAssembly(NotificationWorkerAssembly)
+            .ShouldNot()
+            .HaveDependencyOnAny(
+                "OnlineBanking.Persistence",
+                "OnlineBanking.Module.Clients",
+                "OnlineBanking.Module.Accounts",
+                "OnlineBanking.Module.Transactions",
+                "OnlineBanking.Api")
             .GetResult();
 
         Assert.True(result.IsSuccessful, FormatFailingTypes(result));

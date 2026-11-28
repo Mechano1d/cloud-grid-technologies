@@ -49,9 +49,11 @@ public sealed class CategoryAndOutboxTests
             "corr-1",
             Now);
 
-        msg.MarkFailed("Broker unreachable");
+        msg.MarkFailed("Broker unreachable", Now);
         Assert.Equal(1, msg.RetryCount);
         Assert.Equal("Broker unreachable", msg.LastError);
+        Assert.Equal(Now.AddSeconds(4), msg.NextRetryAtUtc);
+        Assert.Null(msg.DeadLetteredAtUtc);
         Assert.Null(msg.ProcessedAtUtc);
 
         msg.MarkProcessed(Now.AddSeconds(5));

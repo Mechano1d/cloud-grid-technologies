@@ -59,4 +59,18 @@ public sealed class NotificationTemplateRendererTests
 
         Assert.Equal(Now.AddMinutes(1), log.ReadAtUtc);
     }
+
+    [Fact]
+    public void TemplateRenderer_UsesSinglePass_IgnoringPlaceholderTextInsideValues()
+    {
+        var rendered = TemplateRenderer.Render(
+            "Amount {{amount}} for {{description}}",
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["amount"] = "100.00",
+                ["description"] = "Ref {{amount}}"
+            });
+
+        Assert.Equal("Amount 100.00 for Ref {{amount}}", rendered);
+    }
 }

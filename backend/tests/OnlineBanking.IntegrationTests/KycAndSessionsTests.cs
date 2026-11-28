@@ -113,4 +113,85 @@ public sealed class KycAndSessionsTests(BankingApiFactory factory) : IAsyncLifet
         Assert.NotNull(updatedLimits);
         Assert.Equal(120_000m, updatedLimits.SingleTransferLimit);
     }
+
+    [Fact]
+    public async Task RefreshReuseRevokesAllSessions_LogoutAndKycRejectionWorkWithRbac()
+    {
+        var tag = Guid.NewGuid().ToString("N")[..10];
+        var auth1 = await factory.RegisterClientAsync(tag);
+        var otherAuth = await factory.RegisterClientAsync(Guid.NewGuid().ToString("N")[..10]);
+        var adminAuth = await factory.CreateAdminAsync(Guid.NewGuid().ToString("N")[..10]);
+
+        using var anonClient = factory.CreateClient();
+        var rotatedRes = await anonClient.PostAsJsonAsync(
+            new Uri("/api/v1/auth/refresh", UriKind.Relative),
+            new { refreshToken = auth1.RefreshToken });
+        Assert.Equal(HttpStatusCode.OK, rotatedRes.StatusCode);
+        var rotated = await rotatedRes.Content.ReadFromJsonAsync<AuthPayload>(BankingApiFactory.JsonOptions);
+        Assert.NotNull(rotated);
+
+        var replayOldRes = await anonClient.PostAsJsonAsync(
+            new Uri("/api/v1/auth/refresh", UriKind.Relative),
+            new { refreshToken = auth1.RefreshToken });
+        Assert.Equal(HttpStatusCode.Unauthorized, replayOldRes.StatusCode);
+
+        var activeRotatedAfterReuse = await anonClient.PostAsJsonAsync(
+            new Uri("/api/v1/auth/refresh", UriKind.Relative),
+            new { refreshToken = rotated.RefreshToken });
+        Assert.Equal(HttpStatusCode.Unauthorized, activeRotatedAfterReuse.StatusCode);
+
+        var loginARes = await anonClient.PostAsJsonAsync(
+            new Uri("/api/v1/auth/login", UriKind.Relative),
+            new { email = $"user-{tag}@example.com", password = "Password#2026!" });
+        var loginBRes = await anonClient.PostAsJsonAsync(
+            new Uri("/api/v1/auth/login", UriKind.Relative),
+            new { email = $"user-{tag}@example.com", password = "Password#2026!" });
+        var loginA = await loginARes.Content.ReadFromJsonAsync<AuthPayload>(BankingApiFactory.JsonOptions);
+        var loginB = await loginBRes.Content.ReadFromJsonAsync<AuthPayload>(BankingApiFactory.JsonOptions);
+        Assert.NotNull(loginA);
+        Assert.NotNull(loginB);
+
+        using var userClient = factory.CreateAuthorizedClient(loginA.AccessToken);
+        var logoutSingleRes = await userClient.PostAsJsonAsync(
+            new Uri("/api/v1/auth/logout", UriKind.Relative),
+            new { refreshToken = loginA.RefreshToken });
+        Assert.Equal(HttpStatusCode.NoContent, logoutSingleRes.StatusCode);
+
+        var refreshLoggedOut = await anonClient.PostAsJsonAsync(
+            new Uri("/api/v1/auth/refresh", UriKind.Relative),
+            new { refreshToken = loginA.RefreshToken });
+        Assert.Equal(HttpStatusCode.Unauthorized, refreshLoggedOut.StatusCode);
+
+        var logoutAllRes = await userClient.PostAsync(new Uri("/api/v1/auth/logout-all", UriKind.Relative), null);
+        Assert.Equal(HttpStatusCode.NoContent, logoutAllRes.StatusCode);
+
+        var refreshAfterLogoutAll = await anonClient.PostAsJsonAsync(
+            new Uri("/api/v1/auth/refresh", UriKind.Relative),
+            new { refreshToken = loginB.RefreshToken });
+        Assert.Equal(HttpStatusCode.Unauthorized, refreshAfterLogoutAll.StatusCode);
+
+        var kycSubmit = await userClient.PostAsJsonAsync(
+            new Uri("/api/v1/clients/me/kyc", UriKind.Relative),
+            new { documentType = "IdCard", documentNumber = "ID112233" });
+        Assert.Equal(HttpStatusCode.Created, kycSubmit.StatusCode);
+        var kycDoc = await kycSubmit.Content.ReadFromJsonAsync<KycDocumentPayload>(BankingApiFactory.JsonOptions);
+        Assert.NotNull(kycDoc);
+
+        using var nonAdminClient = factory.CreateAuthorizedClient(otherAuth.AccessToken);
+        var forbiddenReview = await nonAdminClient.PatchAsJsonAsync(
+            new Uri($"/api/v1/clients/kyc/{kycDoc.Id}/review", UriKind.Relative),
+            new { approved = true, note = "Unauthorized attempt" });
+        Assert.Equal(HttpStatusCode.Forbidden, forbiddenReview.StatusCode);
+
+        using var adminClient = factory.CreateAuthorizedClient(adminAuth.AccessToken);
+        var rejectRes = await adminClient.PatchAsJsonAsync(
+            new Uri($"/api/v1/clients/kyc/{kycDoc.Id}/review", UriKind.Relative),
+            new { approved = false, note = "Document photo blurry" });
+        Assert.Equal(HttpStatusCode.OK, rejectRes.StatusCode);
+
+        var rejectedProfile = await userClient.GetFromJsonAsync<ClientPayload>(
+            new Uri("/api/v1/clients/me", UriKind.Relative),
+            BankingApiFactory.JsonOptions);
+        Assert.Equal("Rejected", rejectedProfile?.KycStatus);
+    }
 }
