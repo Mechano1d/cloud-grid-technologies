@@ -58,13 +58,13 @@ public static class ServiceWebDefaults
         builder.Services.AddInfrastructure(builder.Configuration);
         builder.Services.Configure<InternalAuthOptions>(builder.Configuration.GetSection(InternalAuthOptions.SectionName));
 
-        if (builder.Environment.IsProduction())
+        if (!builder.Environment.IsDevelopment())
         {
             var internalApiKey = builder.Configuration["InternalAuth:ApiKey"] ?? string.Empty;
             if (string.IsNullOrWhiteSpace(internalApiKey) || Encoding.UTF8.GetByteCount(internalApiKey.Trim()) < 16)
             {
                 throw new InvalidOperationException(
-                    "InternalAuth:ApiKey must be configured and at least 16 UTF-8 bytes long in Production.");
+                    "InternalAuth:ApiKey must be configured and at least 16 UTF-8 bytes long outside Development.");
             }
 
             if (builder.Configuration.GetValue<bool>("RabbitMq:Enabled"))
@@ -74,7 +74,7 @@ public static class ServiceWebDefaults
                 if (string.Equals(rabbitUser, "guest", StringComparison.OrdinalIgnoreCase) &&
                     string.Equals(rabbitPass, "guest", StringComparison.Ordinal))
                 {
-                    throw new InvalidOperationException("Default RabbitMQ guest credentials cannot be used in Production.");
+                    throw new InvalidOperationException("Default RabbitMQ guest credentials cannot be used outside Development.");
                 }
             }
         }

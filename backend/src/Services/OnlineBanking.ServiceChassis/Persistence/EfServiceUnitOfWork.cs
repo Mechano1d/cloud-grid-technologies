@@ -43,14 +43,21 @@ public sealed class EfServiceUnitOfWork<TDbContext>(TDbContext dbContext) : IUni
 
         public async ValueTask DisposeAsync()
         {
-            if (ownsTransaction)
+            if (!ownsTransaction)
+            {
+                return;
+            }
+
+            try
             {
                 if (!_completed)
                 {
                     await transaction.RollbackAsync(CancellationToken.None);
                     _completed = true;
                 }
-
+            }
+            finally
+            {
                 await transaction.DisposeAsync();
             }
         }

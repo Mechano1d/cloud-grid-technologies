@@ -72,6 +72,10 @@ public static class ServiceHttpClientExtensions
                         response.StatusCode == HttpStatusCode.TooManyRequests);
                 };
             }
+            else
+            {
+                options.Retry.DisableForUnsafeHttpMethods();
+            }
         });
 
         return builder;

@@ -64,7 +64,8 @@ public sealed class ServiceOutboxMessage
             return;
         }
 
-        var backoffSeconds = Math.Min(300, (int)Math.Pow(2, RetryCount) * 2);
+        var shift = Math.Min(Math.Max(RetryCount, 0), 8);
+        var backoffSeconds = Math.Min(300, (1 << shift) * 2);
         NextRetryAtUtc = nowUtc.AddSeconds(backoffSeconds);
     }
 }

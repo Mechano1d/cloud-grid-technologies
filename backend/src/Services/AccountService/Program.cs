@@ -1,6 +1,5 @@
 using Microsoft.EntityFrameworkCore;
 using OnlineBanking.AccountService;
-using OnlineBanking.AccountService.Clients;
 using OnlineBanking.AccountService.Data;
 using OnlineBanking.AccountService.Data.Repositories;
 using OnlineBanking.AccountService.Seeding;

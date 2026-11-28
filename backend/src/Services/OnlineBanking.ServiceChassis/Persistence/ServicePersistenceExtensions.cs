@@ -18,8 +18,9 @@ public static class ServicePersistenceExtensions
         var connectionString = configuration.GetConnectionString("Default")
             ?? throw new InvalidOperationException("Connection string 'ConnectionStrings:Default' is not configured.");
 
-        services.AddDbContext<TDbContext>(options =>
-            options.UseNpgsql(connectionString, npgsql => npgsql.MigrationsHistoryTable("__EFMigrationsHistory", schemaName)));
+        services.AddDbContextPool<TDbContext>(
+            options => options.UseNpgsql(connectionString, npgsql => npgsql.MigrationsHistoryTable("__EFMigrationsHistory", schemaName)),
+            poolSize: 64);
 
         services.AddScoped<IServiceDatabaseHealthChecker, ServiceDatabaseHealthChecker<TDbContext>>();
         services.AddScoped<IUnitOfWork, EfServiceUnitOfWork<TDbContext>>();

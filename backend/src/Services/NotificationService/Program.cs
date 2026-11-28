@@ -1,7 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using OnlineBanking.Module.Notifications;
 using OnlineBanking.Module.Notifications.Application.Abstractions;
-using OnlineBanking.NotificationService.Clients;
 using OnlineBanking.NotificationService.Data;
 using OnlineBanking.NotificationService.Data.Repositories;
 using OnlineBanking.NotificationService.Messaging;

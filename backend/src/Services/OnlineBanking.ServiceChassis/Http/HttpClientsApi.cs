@@ -1,14 +1,11 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
-using OnlineBanking.ServiceChassis.Http;
 using OnlineBanking.Shared.Contracts;
-using Polly.CircuitBreaker;
-using Polly.Timeout;
 
-namespace OnlineBanking.NotificationService.Clients;
+namespace OnlineBanking.ServiceChassis.Http;
 
-internal sealed class HttpClientsApi(HttpClient httpClient) : IClientsApi
+public sealed class HttpClientsApi(HttpClient httpClient) : IClientsApi
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -41,8 +38,8 @@ internal sealed class HttpClientsApi(HttpClient httpClient) : IClientsApi
             return await response.Content.ReadFromJsonAsync<ClientStatusSnapshot>(JsonOptions, cancellationToken);
         }
         catch (Exception ex) when (
-            ex is HttpRequestException or TimeoutRejectedException or BrokenCircuitException ||
-            (ex is TaskCanceledException && !cancellationToken.IsCancellationRequested))
+            ex is not DownstreamServiceException &&
+            DownstreamServiceException.IsTransientFailure(ex, cancellationToken))
         {
             throw new DownstreamServiceException(
                 "ClientService",

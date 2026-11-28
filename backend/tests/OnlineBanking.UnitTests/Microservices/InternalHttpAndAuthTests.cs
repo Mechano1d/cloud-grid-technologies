@@ -5,6 +5,7 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using OnlineBanking.Infrastructure.Http;
 using OnlineBanking.ServiceChassis.Http;
@@ -33,7 +34,8 @@ public sealed class InternalHttpAndAuthTests
                 ctx.Response.StatusCode = StatusCodes.Status200OK;
                 return Task.CompletedTask;
             },
-            Options.Create(new InternalAuthOptions { ApiKey = "super-secret-internal-key-2026" }));
+            Options.Create(new InternalAuthOptions { ApiKey = "super-secret-internal-key-2026" }),
+            NullLogger<InternalApiKeyMiddleware>.Instance);
 
         var context = new DefaultHttpContext();
         context.Request.Path = "/internal/accounts/transfer";
@@ -67,7 +69,8 @@ public sealed class InternalHttpAndAuthTests
                 ctx.Response.StatusCode = StatusCodes.Status200OK;
                 return Task.CompletedTask;
             },
-            Options.Create(new InternalAuthOptions { ApiKey = "super-secret-internal-key-2026" }));
+            Options.Create(new InternalAuthOptions { ApiKey = "super-secret-internal-key-2026" }),
+            NullLogger<InternalApiKeyMiddleware>.Instance);
 
         var context = new DefaultHttpContext();
         context.Request.Path = "/api/v1/accounts";

@@ -3,13 +3,15 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace OnlineBanking.ServiceChassis.InternalAuth;
 
-public sealed class InternalApiKeyMiddleware(
+public sealed partial class InternalApiKeyMiddleware(
     RequestDelegate next,
-    IOptions<InternalAuthOptions> options)
+    IOptions<InternalAuthOptions> options,
+    ILogger<InternalApiKeyMiddleware> logger)
 {
     public async Task InvokeAsync(HttpContext context)
     {
@@ -27,6 +29,11 @@ public sealed class InternalApiKeyMiddleware(
         var providedKey = context.Request.Headers[headerName].FirstOrDefault();
         if (!IsValidKey(cfg.ApiKey, providedKey))
         {
+            LogUnauthorizedInternalRequest(
+                logger,
+                context.Request.Method,
+                context.Request.Path.Value ?? "/internal",
+                Activity.Current?.Id ?? context.TraceIdentifier);
             await WriteUnauthorizedAsync(context);
             return;
         }
@@ -67,4 +74,14 @@ public sealed class InternalApiKeyMiddleware(
             contentType: "application/problem+json",
             cancellationToken: context.RequestAborted);
     }
+
+    [LoggerMessage(
+        EventId = 6010,
+        Level = LogLevel.Warning,
+        Message = "Rejected unauthorized internal request {Method} {Path} [TraceId={TraceId}]")]
+    private static partial void LogUnauthorizedInternalRequest(
+        ILogger logger,
+        string method,
+        string path,
+        string traceId);
 }
