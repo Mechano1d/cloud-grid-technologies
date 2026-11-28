@@ -8,6 +8,7 @@ using OnlineBanking.Shared.Events;
 using OnlineBanking.TransactionService.Clients;
 using OnlineBanking.TransactionService.Data;
 using OnlineBanking.TransactionService.Data.Repositories;
+using OnlineBanking.TransactionService.Orchestration;
 
 if (await ServiceWebDefaults.RunHealthCheckCliAsync(args) is { } exitCode)
 {
@@ -31,6 +32,7 @@ builder.Services.AddInternalServiceClient<IAccountsApi, HttpAccountsApi>(
     builder.Configuration,
     "AccountService",
     allowUnsafeMethodRetries: true);
+builder.Services.AddScoped<ITransferExecutionCoordinator, DistributedTransferExecutionCoordinator>();
 builder.Services.AddTransactionsModule();
 
 var app = builder.Build();
