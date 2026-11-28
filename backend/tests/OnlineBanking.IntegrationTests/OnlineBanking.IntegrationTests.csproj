@@ -22,6 +22,9 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Monolith\OnlineBanking.Api\OnlineBanking.Api.csproj" />
     <ProjectReference Include="..\..\src\Monolith\OnlineBanking.Persistence\OnlineBanking.Persistence.csproj" />
+    <ProjectReference Include="..\..\src\Services\NotificationWorker\OnlineBanking.NotificationWorker.csproj">
+      <Aliases>NotificationWorker</Aliases>
+    </ProjectReference>
   </ItemGroup>
 
 </Project>
