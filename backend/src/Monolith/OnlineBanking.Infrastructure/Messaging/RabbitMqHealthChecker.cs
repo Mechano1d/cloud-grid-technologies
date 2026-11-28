@@ -11,7 +11,7 @@ public interface IRabbitMqHealthChecker
     Task<RabbitMqHealthResult> CheckAsync(CancellationToken cancellationToken = default);
 }
 
-internal sealed class RabbitMqHealthChecker(IOptions<RabbitMqOptions> options) : IRabbitMqHealthChecker
+public sealed class RabbitMqHealthChecker(IOptions<RabbitMqOptions> options) : IRabbitMqHealthChecker
 {
     public async Task<RabbitMqHealthResult> CheckAsync(CancellationToken cancellationToken = default)
     {
