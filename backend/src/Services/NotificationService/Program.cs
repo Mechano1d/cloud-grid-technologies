@@ -1,14 +1,17 @@
+using Microsoft.EntityFrameworkCore;
 using OnlineBanking.Module.Notifications;
 using OnlineBanking.Module.Notifications.Application.Abstractions;
 using OnlineBanking.NotificationService.Clients;
 using OnlineBanking.NotificationService.Data;
 using OnlineBanking.NotificationService.Data.Repositories;
 using OnlineBanking.NotificationService.Messaging;
+using OnlineBanking.NotificationService.Seeding;
 using OnlineBanking.NotificationService.Services;
 using OnlineBanking.ServiceChassis.Hosting;
 using OnlineBanking.ServiceChassis.Http;
 using OnlineBanking.ServiceChassis.Persistence;
 using OnlineBanking.Shared.Contracts;
+using OnlineBanking.Shared.Time;
 
 if (await ServiceWebDefaults.RunHealthCheckCliAsync(args) is { } exitCode)
 {
@@ -31,6 +34,27 @@ builder.Services.AddSingleton<RabbitMqNotificationConsumer>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<RabbitMqNotificationConsumer>());
 
 var app = builder.Build();
+
+var applyMigrations = app.Configuration.GetValue<bool>("Database:ApplyMigrationsOnStartup");
+var seedDevData = app.Environment.IsDevelopment() && app.Configuration.GetValue<bool>("Database:SeedOnStartup");
+
+if (applyMigrations || seedDevData)
+{
+    await using var scope = app.Services.CreateAsyncScope();
+    var dbContext = scope.ServiceProvider.GetRequiredService<NotificationsDbContext>();
+    var dateTimeProvider = scope.ServiceProvider.GetRequiredService<IDateTimeProvider>();
+
+    if (applyMigrations)
+    {
+        await dbContext.Database.MigrateAsync();
+        await NotificationReferenceDataSeeder.SeedAsync(dbContext, dateTimeProvider);
+    }
+
+    if (seedDevData)
+    {
+        await NotificationDevDataSeeder.SeedAsync(dbContext, dateTimeProvider);
+    }
+}
 
 app.UseServiceWebDefaults();
 app.MapServiceHealthEndpoint(
