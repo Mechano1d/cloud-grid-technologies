@@ -20,6 +20,7 @@ if (await ServiceWebDefaults.RunHealthCheckCliAsync(args) is { } exitCode)
 var builder = WebApplication.CreateBuilder(args);
 
 builder.AddServiceWebDefaults(
+    "online-banking-notification-service",
     "Online Banking System — Notification Service",
     "3.0.0",
     typeof(NotificationsModule).Assembly);

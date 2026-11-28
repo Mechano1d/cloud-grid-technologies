@@ -19,6 +19,7 @@ if (await ServiceWebDefaults.RunHealthCheckCliAsync(args) is { } exitCode)
 var builder = WebApplication.CreateBuilder(args);
 
 builder.AddServiceWebDefaults(
+    "online-banking-account-service",
     "Online Banking System — Account Service",
     "3.0.0",
     typeof(AccountsModule).Assembly,

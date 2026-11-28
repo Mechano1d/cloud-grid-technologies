@@ -12,6 +12,7 @@ using Microsoft.OpenApi;
 using OnlineBanking.Infrastructure;
 using OnlineBanking.Infrastructure.Http;
 using OnlineBanking.Infrastructure.Messaging;
+using OnlineBanking.Infrastructure.Observability;
 using OnlineBanking.ServiceChassis.Http;
 using OnlineBanking.ServiceChassis.InternalAuth;
 using OnlineBanking.ServiceChassis.Persistence;
@@ -51,10 +52,12 @@ public static class ServiceWebDefaults
 
     public static WebApplicationBuilder AddServiceWebDefaults(
         this WebApplicationBuilder builder,
+        string serviceName,
         string apiTitle,
         string apiVersion,
         params Assembly[] controllerAssemblies)
     {
+        builder.AddBankingObservability(serviceName);
         builder.Services.AddInfrastructure(builder.Configuration);
         builder.Services.Configure<InternalAuthOptions>(builder.Configuration.GetSection(InternalAuthOptions.SectionName));
 
@@ -182,6 +185,7 @@ public static class ServiceWebDefaults
         app.UseAuthentication();
         app.UseAuthorization();
         app.MapControllers();
+        app.MapBankingMetrics();
 
         return app;
     }
@@ -189,8 +193,17 @@ public static class ServiceWebDefaults
     public static IEndpointConventionBuilder MapServiceHealthEndpoint(
         this WebApplication app,
         string serviceName,
-        Func<IServiceProvider, bool>? isRabbitConsumerHealthy = null) =>
-        app.MapGet("/health", async (
+        Func<IServiceProvider, bool>? isRabbitConsumerHealthy = null)
+    {
+        app.MapGet("/health/live", (IDateTimeProvider dateTimeProvider) =>
+            Results.Ok(new
+            {
+                status = "Healthy",
+                service = serviceName,
+                timestampUtc = dateTimeProvider.UtcNow
+            })).AllowAnonymous();
+
+        var readinessHandler = async (
             IServiceDatabaseHealthChecker databaseHealthChecker,
             IRabbitMqHealthChecker rabbitMqHealthChecker,
             Microsoft.Extensions.Options.IOptions<RabbitMqOptions> rabbitMqOptions,
@@ -240,5 +253,9 @@ public static class ServiceWebDefaults
             return overallHealthy
                 ? Results.Ok(payload)
                 : Results.Json(payload, statusCode: StatusCodes.Status503ServiceUnavailable);
-        }).AllowAnonymous();
+        };
+
+        app.MapGet("/health/ready", readinessHandler).AllowAnonymous();
+        return app.MapGet("/health", readinessHandler).AllowAnonymous();
+    }
 }
