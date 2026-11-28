@@ -684,7 +684,7 @@ paths:
             type: string
             maxLength: 100
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:

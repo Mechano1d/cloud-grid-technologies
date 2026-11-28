@@ -9,7 +9,10 @@ COPY backend/src/Services/NotificationWorker/OnlineBanking.NotificationWorker.cs
 
 RUN dotnet restore backend/src/Services/NotificationWorker/OnlineBanking.NotificationWorker.csproj
 
-COPY backend/src/ ./backend/src/
+COPY backend/src/Shared/OnlineBanking.Shared/ ./backend/src/Shared/OnlineBanking.Shared/
+COPY backend/src/Monolith/OnlineBanking.Infrastructure/ ./backend/src/Monolith/OnlineBanking.Infrastructure/
+COPY backend/src/Monolith/OnlineBanking.Module.Notifications/ ./backend/src/Monolith/OnlineBanking.Module.Notifications/
+COPY backend/src/Services/NotificationWorker/ ./backend/src/Services/NotificationWorker/
 
 RUN dotnet publish backend/src/Services/NotificationWorker/OnlineBanking.NotificationWorker.csproj \
     -c Release \
