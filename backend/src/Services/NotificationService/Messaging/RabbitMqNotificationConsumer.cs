@@ -31,10 +31,23 @@ public sealed partial class RabbitMqNotificationConsumer(
 
         while (!stoppingToken.IsCancellationRequested)
         {
+            var sessionStartedAtUtc = DateTimeOffset.UtcNow;
             try
             {
                 await RunConsumerSessionAsync(cfg, stoppingToken);
-                backoffSeconds = 2;
+                if (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
+
+                if (DateTimeOffset.UtcNow - sessionStartedAtUtc >= TimeSpan.FromSeconds(30))
+                {
+                    backoffSeconds = 2;
+                }
+
+                LogConsumerDisconnected(logger, backoffSeconds);
+                await Task.Delay(TimeSpan.FromSeconds(backoffSeconds), stoppingToken);
+                backoffSeconds = Math.Min(30, backoffSeconds * 2);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -70,7 +83,9 @@ public sealed partial class RabbitMqNotificationConsumer(
             UserName = cfg.UserName,
             Password = cfg.Password,
             RequestedConnectionTimeout = TimeSpan.FromSeconds(5),
-            AutomaticRecoveryEnabled = true
+            // Session reconnects are managed explicitly by the outer supervisor loop.
+            AutomaticRecoveryEnabled = false,
+            ConsumerDispatchConcurrency = 4
         };
 
         await using var connection = await factory.CreateConnectionAsync(stoppingToken);
@@ -164,9 +179,9 @@ public sealed partial class RabbitMqNotificationConsumer(
         catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
         {
             var requeue = !ea.Redelivered;
-            LogMessageProcessingError(logger, ex, ea.RoutingKey, requeue);
             if (requeue)
             {
+                LogMessageProcessingRetry(logger, ex, ea.RoutingKey);
                 try
                 {
                     await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
@@ -175,6 +190,10 @@ public sealed partial class RabbitMqNotificationConsumer(
                 {
                     return;
                 }
+            }
+            else
+            {
+                LogMessageDeadLettered(logger, ex, ea.RoutingKey);
             }
 
             await TryNackAsync(channel, ea.DeliveryTag, requeue, stoppingToken);
@@ -225,6 +244,12 @@ public sealed partial class RabbitMqNotificationConsumer(
     [LoggerMessage(EventId = 5304, Level = LogLevel.Error, Message = "Malformed message payload on {RoutingKey}; routing to DLQ")]
     private static partial void LogMalformedMessage(ILogger logger, Exception exception, string routingKey);
 
-    [LoggerMessage(EventId = 5305, Level = LogLevel.Warning, Message = "Failed processing message on {RoutingKey}; requeue={Requeue}")]
-    private static partial void LogMessageProcessingError(ILogger logger, Exception exception, string routingKey, bool requeue);
+    [LoggerMessage(EventId = 5305, Level = LogLevel.Warning, Message = "Failed processing message on {RoutingKey}; scheduling redelivery")]
+    private static partial void LogMessageProcessingRetry(ILogger logger, Exception exception, string routingKey);
+
+    [LoggerMessage(EventId = 5306, Level = LogLevel.Error, Message = "Failed processing redelivered message on {RoutingKey}; routing to DLQ")]
+    private static partial void LogMessageDeadLettered(ILogger logger, Exception exception, string routingKey);
+
+    [LoggerMessage(EventId = 5307, Level = LogLevel.Warning, Message = "Notification consumer session disconnected; reconnecting in {DelaySeconds}s")]
+    private static partial void LogConsumerDisconnected(ILogger logger, int delaySeconds);
 }

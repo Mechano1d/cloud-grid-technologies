@@ -35,9 +35,10 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<RabbitMqNotificati
 var app = builder.Build();
 
 var applyMigrations = app.Configuration.GetValue<bool>("Database:ApplyMigrationsOnStartup");
+var seedReferenceData = app.Configuration.GetValue("Database:SeedReferenceDataOnStartup", true);
 var seedDevData = app.Environment.IsDevelopment() && app.Configuration.GetValue<bool>("Database:SeedOnStartup");
 
-if (applyMigrations || seedDevData)
+if (applyMigrations || seedReferenceData || seedDevData)
 {
     await using var scope = app.Services.CreateAsyncScope();
     var dbContext = scope.ServiceProvider.GetRequiredService<NotificationsDbContext>();
@@ -46,6 +47,10 @@ if (applyMigrations || seedDevData)
     if (applyMigrations)
     {
         await dbContext.Database.MigrateAsync();
+    }
+
+    if (seedReferenceData)
+    {
         await NotificationReferenceDataSeeder.SeedAsync(dbContext, dateTimeProvider);
     }
 
