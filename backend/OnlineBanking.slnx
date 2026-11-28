@@ -7,6 +7,7 @@
     <Project Path="src/Monolith/OnlineBanking.Module.Clients/OnlineBanking.Module.Clients.csproj" />
     <Project Path="src/Monolith/OnlineBanking.Module.Accounts/OnlineBanking.Module.Accounts.csproj" />
     <Project Path="src/Monolith/OnlineBanking.Module.Transactions/OnlineBanking.Module.Transactions.csproj" />
+    <Project Path="src/Monolith/OnlineBanking.Module.Notifications/OnlineBanking.Module.Notifications.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/OnlineBanking.UnitTests/OnlineBanking.UnitTests.csproj" />
