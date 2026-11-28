@@ -42,6 +42,27 @@ public sealed class ServiceOutboxTests
     }
 
     [Fact]
+    public void MarkFailed_HighRetryCount_ClampsBackoffWithoutIntegerOverflow()
+    {
+        var message = ServiceOutboxMessage.Create(
+            Guid.NewGuid(),
+            "PaymentCompleted",
+            "payment.completed",
+            "{}",
+            "corr-overflow-1",
+            BaseNow);
+
+        for (var i = 0; i < 35; i++)
+        {
+            message.MarkFailed("Transient outage", BaseNow, maxRetryCount: 100);
+        }
+
+        Assert.Equal(35, message.RetryCount);
+        Assert.Null(message.DeadLetteredAtUtc);
+        Assert.Equal(BaseNow.AddSeconds(300), message.NextRetryAtUtc);
+    }
+
+    [Fact]
     public async Task ProcessMessagesAsync_NonConnectivityFailure_DoesNotBlockSubsequentMessages()
     {
         var first = ServiceOutboxMessage.Create(Guid.NewGuid(), "PaymentFailed", "payment.failed", "{}", "corr-1", BaseNow);

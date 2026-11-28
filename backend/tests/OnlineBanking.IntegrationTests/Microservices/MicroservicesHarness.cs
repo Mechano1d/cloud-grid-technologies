@@ -45,50 +45,60 @@ public sealed class MicroservicesHarness : IAsyncLifetime
     public AccountServiceFactory AccountService { get; private set; } = null!;
     public TransactionServiceFactory TransactionService { get; private set; } = null!;
     public NotificationServiceFactory NotificationService { get; private set; } = null!;
+    public RabbitMqTestSettings RabbitMqSettings { get; private set; } = null!;
+    public string PostgresConnectionString { get; private set; } = string.Empty;
 
     public string NextTaxId() =>
         Interlocked.Increment(ref _taxIdSequence).ToString(CultureInfo.InvariantCulture);
 
     public async Task InitializeAsync()
     {
-        await Task.WhenAll(_postgres.StartAsync(), _rabbitMq.StartAsync());
-
-        var baseConnection = _postgres.GetConnectionString();
-        await CreateDatabasesAsync(baseConnection, "clients_db", "accounts_db", "transactions_db", "notifications_db");
-
-        var amqpUri = new Uri(_rabbitMq.GetConnectionString());
-        var rabbitSettings = new RabbitMqTestSettings(amqpUri.Host, amqpUri.Port, "rabbitmq", "rabbitmq");
-
-        ClientService = new ClientServiceFactory(WithDatabase(baseConnection, "clients_db"), rabbitSettings);
-        using var _ = ClientService.CreateClient();
-
-        AccountService = new AccountServiceFactory(
-            WithDatabase(baseConnection, "accounts_db"),
-            rabbitSettings,
-            () => ClientService.Server.CreateHandler());
-        using var __ = AccountService.CreateClient();
-
-        TransactionService = new TransactionServiceFactory(
-            WithDatabase(baseConnection, "transactions_db"),
-            rabbitSettings,
-            () => ClientService.Server.CreateHandler(),
-            () => AccountService.Server.CreateHandler());
-        using var ___ = TransactionService.CreateClient();
-
-        NotificationService = new NotificationServiceFactory(
-            WithDatabase(baseConnection, "notifications_db"),
-            rabbitSettings,
-            () => ClientService.Server.CreateHandler());
-        using var ____ = NotificationService.CreateClient();
-
-        var consumer = NotificationService.Services.GetRequiredService<NotificationConsumer>();
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(20);
-        while (!consumer.IsConnected && DateTimeOffset.UtcNow < deadline)
+        try
         {
-            await Task.Delay(100);
-        }
+            await Task.WhenAll(_postgres.StartAsync(), _rabbitMq.StartAsync());
 
-        Assert.True(consumer.IsConnected);
+            PostgresConnectionString = _postgres.GetConnectionString();
+            await CreateDatabasesAsync(PostgresConnectionString, "clients_db", "accounts_db", "transactions_db", "notifications_db");
+
+            var amqpUri = new Uri(_rabbitMq.GetConnectionString());
+            RabbitMqSettings = new RabbitMqTestSettings(amqpUri.Host, amqpUri.Port, "rabbitmq", "rabbitmq");
+
+            ClientService = new ClientServiceFactory(WithDatabase(PostgresConnectionString, "clients_db"), RabbitMqSettings);
+            using var _ = ClientService.CreateClient();
+
+            AccountService = new AccountServiceFactory(
+                WithDatabase(PostgresConnectionString, "accounts_db"),
+                RabbitMqSettings,
+                () => ClientService.Server.CreateHandler());
+            using var __ = AccountService.CreateClient();
+
+            TransactionService = new TransactionServiceFactory(
+                WithDatabase(PostgresConnectionString, "transactions_db"),
+                RabbitMqSettings,
+                () => ClientService.Server.CreateHandler(),
+                () => AccountService.Server.CreateHandler());
+            using var ___ = TransactionService.CreateClient();
+
+            NotificationService = new NotificationServiceFactory(
+                WithDatabase(PostgresConnectionString, "notifications_db"),
+                RabbitMqSettings,
+                () => ClientService.Server.CreateHandler());
+            using var ____ = NotificationService.CreateClient();
+
+            var consumer = NotificationService.Services.GetRequiredService<NotificationConsumer>();
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(20);
+            while (!consumer.IsConnected && DateTimeOffset.UtcNow < deadline)
+            {
+                await Task.Delay(100);
+            }
+
+            Assert.True(consumer.IsConnected);
+        }
+        catch
+        {
+            await DisposeAsync();
+            throw;
+        }
     }
 
     public async Task DisposeAsync()
@@ -185,7 +195,7 @@ public sealed class MicroservicesHarness : IAsyncLifetime
         return client;
     }
 
-    private static string WithDatabase(string baseConnectionString, string databaseName)
+    public static string WithDatabase(string baseConnectionString, string databaseName)
     {
         var builder = new NpgsqlConnectionStringBuilder(baseConnectionString)
         {
@@ -194,7 +204,7 @@ public sealed class MicroservicesHarness : IAsyncLifetime
         return builder.ConnectionString;
     }
 
-    private static async Task CreateDatabasesAsync(string baseConnectionString, params string[] databaseNames)
+    public static async Task CreateDatabasesAsync(string baseConnectionString, params string[] databaseNames)
     {
         await using var connection = new NpgsqlConnection(baseConnectionString);
         await connection.OpenAsync();

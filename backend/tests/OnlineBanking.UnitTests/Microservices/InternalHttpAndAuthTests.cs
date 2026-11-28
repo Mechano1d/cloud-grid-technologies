@@ -134,18 +134,51 @@ public sealed class InternalHttpAndAuthTests
     }
 
     [Fact]
-    public async Task HttpAccountsApi_MapsSuccessBusinessConflictAndDownstreamFailures()
+    public async Task InternalHttpErrorMapper_NonJsonBody_UsesDefaultCodeAndMessage()
     {
-        var txId = Guid.NewGuid();
+        using var response = new HttpResponseMessage(HttpStatusCode.BadRequest)
+        {
+            Content = new StringContent("bad-gateway-plain-text", Encoding.UTF8, "text/plain")
+        };
+
+        var error = await InternalHttpErrorMapper.MapToDomainErrorAsync(response, "Default.Code", "Default message");
+
+        Assert.Equal(ErrorType.Validation, error.Type);
+        Assert.Equal("Default.Code", error.Code);
+        Assert.Equal("Default message", error.Message);
+    }
+
+    [Fact]
+    public async Task HttpAccountsApi_MapsSuccessBusinessConflictNotFoundAndDownstreamFailures()
+    {
+        var txSuccessId = Guid.NewGuid();
+        var txMissingId = Guid.NewGuid();
         var fromAccountId = Guid.NewGuid();
         var toAccountId = Guid.NewGuid();
         var fromClientId = Guid.NewGuid();
         var toClientId = Guid.NewGuid();
+        var callCount = 0;
 
         using var handler = new StubHttpMessageHandler((req, _) =>
         {
             if (req.RequestUri?.AbsolutePath == "/internal/accounts/transfer")
             {
+                callCount++;
+                if (callCount == 1)
+                {
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = JsonContent.Create(new TransferExecutionResult(
+                            fromAccountId,
+                            toAccountId,
+                            fromClientId,
+                            toClientId,
+                            "UAH",
+                            220.00m,
+                            0m))
+                    });
+                }
+
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Conflict)
                 {
                     Content = new StringContent(
@@ -155,7 +188,7 @@ public sealed class InternalHttpAndAuthTests
                 });
             }
 
-            if (req.RequestUri?.AbsolutePath == $"/internal/accounts/transfers/{txId:D}")
+            if (req.RequestUri?.AbsolutePath == $"/internal/accounts/transfers/{txSuccessId:D}")
             {
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 {
@@ -170,23 +203,155 @@ public sealed class InternalHttpAndAuthTests
                 });
             }
 
+            if (req.RequestUri?.AbsolutePath == $"/internal/accounts/transfers/{txMissingId:D}")
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            }
+
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
         });
 
         using var httpClient = new HttpClient(handler) { BaseAddress = new Uri("http://account-service:8080") };
         var api = new HttpAccountsApiClient(httpClient);
 
+        var successResult = await api.ExecuteTransferAsync(
+            new TransferExecutionRequest(txSuccessId, fromAccountId, toAccountId, 220.00m, "UAH"));
+        Assert.True(successResult.IsSuccess);
+        Assert.Equal(220.00m, successResult.Value.Amount);
+
         var conflictResult = await api.ExecuteTransferAsync(
-            new TransferExecutionRequest(txId, fromAccountId, toAccountId, 150.00m, "UAH"));
+            new TransferExecutionRequest(txSuccessId, fromAccountId, toAccountId, 150.00m, "UAH"));
         Assert.True(conflictResult.IsFailure);
         Assert.Equal("Accounts.InsufficientFunds", conflictResult.Error.Code);
         Assert.Equal(ErrorType.Conflict, conflictResult.Error.Type);
 
-        var reconciled = await api.GetExecutedTransferAsync(txId);
+        var reconciled = await api.GetExecutedTransferAsync(txSuccessId);
         Assert.NotNull(reconciled);
         Assert.Equal(150.00m, reconciled.Amount);
 
+        var missingReconcile = await api.GetExecutedTransferAsync(txMissingId);
+        Assert.Null(missingReconcile);
+
         await Assert.ThrowsAsync<DownstreamServiceException>(() => api.GetByIdAsync(fromAccountId));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.Forbidden)]
+    [InlineData(HttpStatusCode.RequestTimeout)]
+    [InlineData(HttpStatusCode.TooManyRequests)]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    public async Task HttpAccountsApi_ExecuteTransferAsync_ThrowsDownstreamExceptionForInfrastructureStatusCodes(
+        HttpStatusCode statusCode)
+    {
+        using var handler = new StubHttpMessageHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(statusCode)
+            {
+                Content = new StringContent(
+                    """{"code":"InternalAuth.InvalidApiKey","detail":"Secret detail must not leak."}""",
+                    Encoding.UTF8,
+                    "application/problem+json")
+            }));
+
+        using var httpClient = new HttpClient(handler) { BaseAddress = new Uri("http://account-service:8080") };
+        var api = new HttpAccountsApiClient(httpClient);
+
+        await Assert.ThrowsAsync<DownstreamServiceException>(() =>
+            api.ExecuteTransferAsync(new TransferExecutionRequest(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), 10m, "UAH")));
+    }
+
+    [Fact]
+    public async Task HttpAccountsApi_ExecuteTransferAsync_ThrowsDownstreamExceptionOnTimeout()
+    {
+        using var handler = new StubHttpMessageHandler((_, _) =>
+            Task.FromException<HttpResponseMessage>(new TaskCanceledException("Simulated HTTP timeout")));
+
+        using var httpClient = new HttpClient(handler) { BaseAddress = new Uri("http://account-service:8080") };
+        var api = new HttpAccountsApiClient(httpClient);
+
+        await Assert.ThrowsAsync<DownstreamServiceException>(() =>
+            api.ExecuteTransferAsync(new TransferExecutionRequest(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), 10m, "UAH")));
+    }
+
+    [Fact]
+    public async Task HttpClientsApi_MapsActiveInactiveNotFoundAndFailures()
+    {
+        var activeClientId = Guid.NewGuid();
+        var inactiveClientId = Guid.NewGuid();
+        var missingClientId = Guid.NewGuid();
+        var failingClientId = Guid.NewGuid();
+
+        using var handler = new StubHttpMessageHandler((req, _) =>
+        {
+            var path = req.RequestUri?.AbsolutePath;
+            if (path == $"/internal/clients/{activeClientId:D}/status")
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = JsonContent.Create(new ClientStatusSnapshot(activeClientId, true, true))
+                });
+            }
+
+            if (path == $"/internal/clients/{inactiveClientId:D}/status")
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = JsonContent.Create(new ClientStatusSnapshot(inactiveClientId, false, true))
+                });
+            }
+
+            if (path == $"/internal/clients/{missingClientId:D}/status")
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadGateway));
+        });
+
+        using var httpClient = new HttpClient(handler) { BaseAddress = new Uri("http://client-service:8080") };
+        var api = new HttpClientsApi(httpClient);
+
+        Assert.True(await api.IsActiveClientAsync(activeClientId));
+        Assert.False(await api.IsActiveClientAsync(inactiveClientId));
+        Assert.Null(await api.GetClientStatusAsync(missingClientId));
+        Assert.False(await api.IsActiveClientAsync(missingClientId));
+        await Assert.ThrowsAsync<DownstreamServiceException>(() => api.GetClientStatusAsync(failingClientId));
+    }
+
+    [Fact]
+    public async Task DownstreamServiceExceptionHandler_Returns503ProblemDetailsAndIgnoresOtherExceptions()
+    {
+        var handler = new DownstreamServiceExceptionHandler(
+            new FailingProblemDetailsService(),
+            NullLogger<DownstreamServiceExceptionHandler>.Instance);
+
+        var otherContext = new DefaultHttpContext();
+        Assert.False(await handler.TryHandleAsync(otherContext, new InvalidOperationException("boom"), CancellationToken.None));
+
+        var context = new DefaultHttpContext();
+        context.Request.Method = HttpMethods.Post;
+        context.Request.Path = "/api/v1/transactions/transfers";
+        context.Response.Body = new MemoryStream();
+
+        var handled = await handler.TryHandleAsync(
+            context,
+            new DownstreamServiceException("AccountService", "Downstream timed out"),
+            CancellationToken.None);
+
+        Assert.True(handled);
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, context.Response.StatusCode);
+
+        context.Response.Body.Position = 0;
+        using var doc = await JsonDocument.ParseAsync(context.Response.Body);
+        Assert.Equal("Service.DownstreamUnavailable", doc.RootElement.GetProperty("code").GetString());
+        Assert.Equal("AccountService", doc.RootElement.GetProperty("service").GetString());
+    }
+
+    private sealed class FailingProblemDetailsService : IProblemDetailsService
+    {
+        public ValueTask WriteAsync(ProblemDetailsContext context) => ValueTask.CompletedTask;
+
+        public ValueTask<bool> TryWriteAsync(ProblemDetailsContext context) => ValueTask.FromResult(false);
     }
 
     private sealed class StubCorrelationContext(string correlationId) : ICorrelationContext

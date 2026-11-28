@@ -138,7 +138,7 @@ public sealed class DistributedTransferOrchestrationTests
     }
 
     [Fact]
-    public async Task ExecuteAsync_AmbiguousTimeout_ConfirmedNotExecuted_MarksFailedUnavailable()
+    public async Task ExecuteAsync_AmbiguousTimeout_NotYetFoundOnImmediateCheck_KeepsPendingWithoutFailedEvent()
     {
         var txEntity = CreatePendingTransaction();
         var repo = new InMemoryTransactionRepository();
@@ -164,14 +164,14 @@ public sealed class DistributedTransferOrchestrationTests
 
         Assert.True(result.IsFailure);
         Assert.Equal(ErrorType.Unavailable, result.Error.Type);
-        Assert.Equal("Transactions.AccountServiceUnavailable", result.Error.Code);
-        Assert.Equal(TransactionStatus.Failed, txEntity.Status);
-        Assert.Equal(ErrorType.Unavailable, txEntity.FailureErrorType);
-        Assert.IsType<PaymentFailedEvent>(Assert.Single(outbox.Events));
+        Assert.Equal("Transactions.ExecutionIndeterminate", result.Error.Code);
+        Assert.Equal(TransactionStatus.Pending, txEntity.Status);
+        Assert.Equal(0, unitOfWork.CommittedTransactions);
+        Assert.Empty(outbox.Events);
     }
 
     [Fact]
-    public async Task ExecuteAsync_ReconciliationAlsoUnavailable_NeverLeavesPending_AndMarksIndeterminate()
+    public async Task ExecuteAsync_ReconciliationAlsoUnavailable_KeepsPending_AndReturnsExecutionIndeterminate()
     {
         var txEntity = CreatePendingTransaction();
         var repo = new InMemoryTransactionRepository();
@@ -199,10 +199,101 @@ public sealed class DistributedTransferOrchestrationTests
         Assert.True(result.IsFailure);
         Assert.Equal(ErrorType.Unavailable, result.Error.Type);
         Assert.Equal("Transactions.ExecutionIndeterminate", result.Error.Code);
+        Assert.Equal(TransactionStatus.Pending, txEntity.Status);
+        Assert.Equal(0, unitOfWork.CommittedTransactions);
+        Assert.Empty(outbox.Events);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_UnexpectedException_MarksFailedAndRethrows()
+    {
+        var txEntity = CreatePendingTransaction();
+        var repo = new InMemoryTransactionRepository();
+        var outbox = new RecordingOutbox();
+        var unitOfWork = new TrackingUnitOfWork();
+
+        var accountsApi = new StubAccountsApi
+        {
+            OnExecuteTransfer = (_, _) => Task.FromException<Result<TransferExecutionResult>>(
+                new InvalidOperationException("Unexpected serializer bug"))
+        };
+
+        var coordinator = CreateCoordinator(repo, accountsApi, outbox, unitOfWork);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.ExecuteAsync(
+            txEntity,
+            txEntity.InitiatedByClientId,
+            txEntity.FromAccountId,
+            txEntity.ToAccountId,
+            txEntity.Amount,
+            txEntity.Currency,
+            txEntity.FeeAmount));
+
         Assert.Equal(TransactionStatus.Failed, txEntity.Status);
+        Assert.Equal("Transactions.ExecutionFailed", txEntity.FailureCode);
         Assert.Equal(1, unitOfWork.CommittedTransactions);
         var failed = Assert.IsType<PaymentFailedEvent>(Assert.Single(outbox.Events));
-        Assert.Equal("Transactions.ExecutionIndeterminate", failed.FailureCode);
+        Assert.Equal("Transactions.ExecutionFailed", failed.FailureCode);
+    }
+
+    [Fact]
+    public async Task TryReconcilePendingAsync_ConfirmedExecuted_UpdatesPendingToCompleted()
+    {
+        var txEntity = CreatePendingTransaction();
+        var repo = new InMemoryTransactionRepository(txEntity);
+        var outbox = new RecordingOutbox();
+        var unitOfWork = new TrackingUnitOfWork();
+        var toClientId = Guid.NewGuid();
+
+        var accountsApi = new StubAccountsApi
+        {
+            OnGetExecutedTransfer = (id, _) => id == txEntity.Id
+                ? Task.FromResult<TransferExecutionResult?>(new TransferExecutionResult(
+                    txEntity.FromAccountId,
+                    txEntity.ToAccountId,
+                    txEntity.InitiatedByClientId,
+                    toClientId,
+                    txEntity.Currency,
+                    txEntity.Amount,
+                    txEntity.FeeAmount))
+                : Task.FromResult<TransferExecutionResult?>(null)
+        };
+
+        var coordinator = CreateCoordinator(repo, accountsApi, outbox, unitOfWork);
+        var reconciled = await coordinator.TryReconcilePendingAsync(txEntity);
+
+        Assert.True(reconciled);
+        Assert.Equal(TransactionStatus.Completed, txEntity.Status);
+        Assert.Equal(1, unitOfWork.CommittedTransactions);
+        var completed = Assert.IsType<PaymentCompletedEvent>(Assert.Single(outbox.Events));
+        Assert.Equal(txEntity.Id, completed.TransactionId);
+    }
+
+    [Fact]
+    public async Task TryReconcilePendingAsync_NotExecutedOrUnavailable_RemainsPendingAndReturnsFalse()
+    {
+        var txEntity = CreatePendingTransaction();
+        var repo = new InMemoryTransactionRepository(txEntity);
+        var outbox = new RecordingOutbox();
+        var unitOfWork = new TrackingUnitOfWork();
+
+        var notFoundAccountsApi = new StubAccountsApi
+        {
+            OnGetExecutedTransfer = (_, _) => Task.FromResult<TransferExecutionResult?>(null)
+        };
+        var coordinator1 = CreateCoordinator(repo, notFoundAccountsApi, outbox, unitOfWork);
+        Assert.False(await coordinator1.TryReconcilePendingAsync(txEntity));
+        Assert.Equal(TransactionStatus.Pending, txEntity.Status);
+        Assert.Empty(outbox.Events);
+
+        var unavailableAccountsApi = new StubAccountsApi
+        {
+            OnGetExecutedTransfer = (_, _) => Task.FromException<TransferExecutionResult?>(
+                new DownstreamServiceException("AccountService", "Temporarily down"))
+        };
+        var coordinator2 = CreateCoordinator(repo, unavailableAccountsApi, outbox, unitOfWork);
+        Assert.False(await coordinator2.TryReconcilePendingAsync(txEntity));
+        Assert.Equal(TransactionStatus.Pending, txEntity.Status);
+        Assert.Empty(outbox.Events);
     }
 
     private static Transaction CreatePendingTransaction() =>
@@ -303,12 +394,14 @@ public sealed class DistributedTransferOrchestrationTests
         }
     }
 
-    private sealed class InMemoryTransactionRepository : ITransactionRepository
+    private sealed class InMemoryTransactionRepository(params Transaction[] initialTransactions) : ITransactionRepository
     {
+        private readonly Dictionary<Guid, Transaction> _transactions = initialTransactions.ToDictionary(t => t.Id);
+
         public int SaveCount { get; private set; }
 
         public Task<Transaction?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) =>
-            Task.FromResult<Transaction?>(null);
+            Task.FromResult(_transactions.GetValueOrDefault(id));
 
         public Task<Transaction?> GetByIdempotencyKeyAsync(Guid initiatedByClientId, string idempotencyKey, CancellationToken cancellationToken = default) =>
             Task.FromResult<Transaction?>(null);
