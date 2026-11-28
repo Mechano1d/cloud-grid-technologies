@@ -1,47 +1,67 @@
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using OnlineBanking.AccountService.Data;
 using OnlineBanking.Module.Accounts.Domain;
+using OnlineBanking.ServiceChassis.Persistence;
 using OnlineBanking.Shared.Time;
 
 namespace OnlineBanking.AccountService.Seeding;
 
 public static class AccountDevDataSeeder
 {
+    private const long SeedLockKey = 4_002_001;
+
     public static readonly Guid AliceClientId = Guid.Parse("11111111-1111-1111-1111-111111111102");
     public static readonly Guid BobClientId = Guid.Parse("11111111-1111-1111-1111-111111111103");
 
     public static readonly Guid AliceAccountId = Guid.Parse("22222222-2222-2222-2222-222222222201");
     public static readonly Guid BobAccountId = Guid.Parse("22222222-2222-2222-2222-222222222202");
 
-    public static async Task SeedAsync(
+    public static Task SeedAsync(
         AccountsDbContext dbContext,
         IDateTimeProvider dateTimeProvider,
-        CancellationToken cancellationToken = default)
-    {
-        var now = dateTimeProvider.UtcNow;
+        CancellationToken cancellationToken = default) =>
+        dbContext.ExecuteWithSeedLockAsync(
+            SeedLockKey,
+            async ct =>
+            {
+                var now = dateTimeProvider.UtcNow;
 
-        await EnsureAccountAsync(
-            dbContext,
-            AliceAccountId,
-            AliceClientId,
-            IbanGenerator.CreateFromBban(IbanGenerator.DefaultBankCode, "0000026007233566001"),
-            Currency.UAH,
-            10000.00m,
-            now,
+                await EnsureAccountAsync(
+                    dbContext,
+                    AliceAccountId,
+                    AliceClientId,
+                    IbanGenerator.CreateFromBban(IbanGenerator.DefaultBankCode, "0000026007233566001"),
+                    Currency.UAH,
+                    10000.00m,
+                    now,
+                    ct);
+
+                await EnsureAccountAsync(
+                    dbContext,
+                    BobAccountId,
+                    BobClientId,
+                    IbanGenerator.CreateFromBban(IbanGenerator.DefaultBankCode, "0000026007233566002"),
+                    Currency.UAH,
+                    5000.00m,
+                    now,
+                    ct);
+
+                try
+                {
+                    await dbContext.SaveChangesAsync(ct);
+                }
+                catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+                {
+                    foreach (var entry in dbContext.ChangeTracker.Entries()
+                                 .Where(e => e.State == EntityState.Added)
+                                 .ToList())
+                    {
+                        entry.State = EntityState.Detached;
+                    }
+                }
+            },
             cancellationToken);
-
-        await EnsureAccountAsync(
-            dbContext,
-            BobAccountId,
-            BobClientId,
-            IbanGenerator.CreateFromBban(IbanGenerator.DefaultBankCode, "0000026007233566002"),
-            Currency.UAH,
-            5000.00m,
-            now,
-            cancellationToken);
-
-        await dbContext.SaveChangesAsync(cancellationToken);
-    }
 
     private static async Task EnsureAccountAsync(
         AccountsDbContext dbContext,
@@ -74,7 +94,7 @@ public static class AccountDevDataSeeder
         }
 
         var ledgerExists = await dbContext.BalanceEntries.AnyAsync(
-            e => e.AccountId == id,
+            e => e.AccountId == id && e.EntryType == BalanceEntryType.InitialDeposit,
             cancellationToken);
 
         if (!ledgerExists && initialDeposit > 0m)

@@ -2,7 +2,6 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using OnlineBanking.AccountService.Data.Repositories;
 using OnlineBanking.Infrastructure.Http;
-using OnlineBanking.Module.Accounts.Application.Abstractions;
 using OnlineBanking.Shared.Contracts;
 using OnlineBanking.Shared.Results;
 
@@ -12,7 +11,6 @@ namespace OnlineBanking.AccountService.Api;
 [AllowAnonymous]
 [Route("internal/accounts")]
 public sealed class InternalAccountsController(
-    IAccountRepository accountRepository,
     IProcessedTransferReader processedTransferReader,
     IAccountsApi accountsApi) : ControllerBase
 {
@@ -50,7 +48,7 @@ public sealed class InternalAccountsController(
         [FromBody] TransferExecutionRequest request,
         CancellationToken cancellationToken)
     {
-        var result = await accountRepository.ExecuteAtomicTransferAsync(request, cancellationToken);
+        var result = await accountsApi.ExecuteTransferAsync(request, cancellationToken);
         return result.ToActionResult(HttpContext);
     }
 

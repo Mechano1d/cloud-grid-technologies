@@ -6,6 +6,7 @@ using OnlineBanking.Module.Accounts.Domain;
 using OnlineBanking.Shared.Contracts;
 using OnlineBanking.Shared.Results;
 using OnlineBanking.Shared.Time;
+using OnlineBanking.Shared.Validation;
 
 namespace OnlineBanking.AccountService.Data.Repositories;
 
@@ -250,6 +251,11 @@ internal sealed class AccountRepository(
         TransferExecutionRequest request,
         CancellationToken cancellationToken = default)
     {
+        if (ValidateTransferRequest(request) is { } requestError)
+        {
+            return Result.Failure<TransferExecutionResult>(requestError);
+        }
+
         DetachAccountEntities();
 
         var ownsTransaction = dbContext.Database.CurrentTransaction is null;
@@ -269,197 +275,37 @@ internal sealed class AccountRepository(
                     $"SELECT * FROM accounts.accounts WHERE id IN ({firstId}, {secondId}) ORDER BY id FOR UPDATE")
                 .ToListAsync(cancellationToken);
 
-            var existingTransfer = await dbContext.ProcessedTransfers
-                .AsNoTracking()
-                .FirstOrDefaultAsync(p => p.TransactionId == request.TransactionId, cancellationToken);
-
-            if (existingTransfer is not null)
+            var replayResult = await TryHandleProcessedTransferAsync(request, transaction, cancellationToken);
+            if (replayResult is not null)
             {
-                if (existingTransfer.FromAccountId != request.FromAccountId ||
-                    existingTransfer.ToAccountId != request.ToAccountId ||
-                    existingTransfer.Amount != request.Amount ||
-                    existingTransfer.FeeAmount != request.FeeAmount ||
-                    !string.Equals(existingTransfer.Currency, request.ExpectedCurrency, StringComparison.OrdinalIgnoreCase))
-                {
-                    return await AbortTransferAsync(
-                        transaction,
-                        DomainError.Conflict(
-                            "Accounts.TransferIdConflict",
-                            "TransactionId was already processed with different transfer parameters."),
-                        cancellationToken);
-                }
-
-                DetachAccountEntities();
-                if (transaction is not null)
-                {
-                    await transaction.RollbackAsync(cancellationToken);
-                }
-
-                return Result.Success(new TransferExecutionResult(
-                    existingTransfer.FromAccountId,
-                    existingTransfer.ToAccountId,
-                    existingTransfer.FromClientId,
-                    existingTransfer.ToClientId,
-                    existingTransfer.Currency,
-                    existingTransfer.Amount,
-                    existingTransfer.FeeAmount));
+                return replayResult;
             }
 
             var fromAccount = lockedAccounts.FirstOrDefault(a => a.Id == request.FromAccountId);
-            if (fromAccount is null)
-            {
-                return await AbortTransferAsync(
-                    transaction,
-                    DomainError.NotFound("Accounts.SourceNotFound", "Source account was not found."),
-                    cancellationToken);
-            }
-
             var toAccount = lockedAccounts.FirstOrDefault(a => a.Id == request.ToAccountId);
-            if (toAccount is null)
-            {
-                return await AbortTransferAsync(
-                    transaction,
-                    DomainError.NotFound("Accounts.DestinationNotFound", "Destination account was not found."),
-                    cancellationToken);
-            }
-
-            if (fromAccount.Status != AccountStatus.Active)
-            {
-                return await AbortTransferAsync(
-                    transaction,
-                    DomainError.Conflict("Accounts.NotActive", "Source account must be active to debit funds."),
-                    cancellationToken);
-            }
-
-            if (toAccount.Status != AccountStatus.Active)
-            {
-                return await AbortTransferAsync(
-                    transaction,
-                    DomainError.Conflict("Accounts.NotActive", "Destination account must be active to credit funds."),
-                    cancellationToken);
-            }
-
-            if (fromAccount.Currency != toAccount.Currency ||
-                !string.Equals(fromAccount.Currency.ToString(), request.ExpectedCurrency, StringComparison.OrdinalIgnoreCase))
-            {
-                return await AbortTransferAsync(
-                    transaction,
-                    DomainError.Conflict("Accounts.CurrencyMismatch", "Transfers require matching account currencies."),
-                    cancellationToken);
-            }
-
             var now = dateTimeProvider.UtcNow;
-            var limit = await dbContext.AccountLimits
-                .AsNoTracking()
-                .FirstOrDefaultAsync(l => l.AccountId == fromAccount.Id, cancellationToken)
-                ?? AccountLimit.CreateDefault(fromAccount.Id, false, now);
 
-            if (request.Amount > limit.SingleTransferLimit)
-            {
-                return await AbortTransferAsync(
-                    transaction,
-                    DomainError.Conflict(
-                        "Accounts.SingleTransferLimitExceeded",
-                        string.Create(
-                            CultureInfo.InvariantCulture,
-                            $"Transfer amount {request.Amount:F2} exceeds single transfer limit {limit.SingleTransferLimit:F2}.")),
-                    cancellationToken);
-            }
-
-            var dayStartUtc = new DateTimeOffset(now.UtcDateTime.Date, TimeSpan.Zero);
-            var dailySpent = await dbContext.BalanceEntries
-                .AsNoTracking()
-                .Where(e =>
-                    e.AccountId == fromAccount.Id &&
-                    e.EntryType == BalanceEntryType.Debit &&
-                    e.CreatedAtUtc >= dayStartUtc)
-                .SumAsync(e => (decimal?)e.Amount, cancellationToken) ?? 0m;
-
-            if (dailySpent + request.Amount > limit.DailyTransferLimit)
-            {
-                return await AbortTransferAsync(
-                    transaction,
-                    DomainError.Conflict(
-                        "Accounts.DailyTransferLimitExceeded",
-                        string.Create(
-                            CultureInfo.InvariantCulture,
-                            $"Transfer exceeds daily transfer limit {limit.DailyTransferLimit:F2}.")),
-                    cancellationToken);
-            }
-
-            var totalRequired = request.Amount + request.FeeAmount;
-            if (fromAccount.AvailableBalance < totalRequired)
-            {
-                return await AbortTransferAsync(
-                    transaction,
-                    DomainError.Conflict("Accounts.InsufficientFunds", "Insufficient available funds on source account."),
-                    cancellationToken);
-            }
-
-            var debitResult = fromAccount.Debit(request.Amount);
-            if (debitResult.IsFailure)
-            {
-                return await AbortTransferAsync(transaction, debitResult.Error, cancellationToken);
-            }
-
-            await dbContext.BalanceEntries.AddAsync(
-                BalanceEntry.Record(
-                    fromAccount.Id,
-                    request.TransactionId,
-                    BalanceEntryType.Debit,
-                    request.Amount,
-                    fromAccount.Balance,
-                    now),
+            var eligibilityError = await ValidateTransferEligibilityAsync(
+                fromAccount,
+                toAccount,
+                request,
+                now,
                 cancellationToken);
-
-            if (request.FeeAmount > 0m)
+            if (eligibilityError is not null)
             {
-                var feeDebitResult = fromAccount.Debit(request.FeeAmount);
-                if (feeDebitResult.IsFailure)
-                {
-                    return await AbortTransferAsync(transaction, feeDebitResult.Error, cancellationToken);
-                }
-
-                await dbContext.BalanceEntries.AddAsync(
-                    BalanceEntry.Record(
-                        fromAccount.Id,
-                        request.TransactionId,
-                        BalanceEntryType.Fee,
-                        request.FeeAmount,
-                        fromAccount.Balance,
-                        now),
-                    cancellationToken);
+                return await AbortTransferAsync(transaction, eligibilityError, cancellationToken);
             }
 
-            var creditResult = toAccount.Credit(request.Amount);
-            if (creditResult.IsFailure)
+            var applyResult = await ApplyTransferLedgerEntriesAsync(
+                fromAccount!,
+                toAccount!,
+                request,
+                now,
+                cancellationToken);
+            if (applyResult.IsFailure)
             {
-                return await AbortTransferAsync(transaction, creditResult.Error, cancellationToken);
+                return await AbortTransferAsync(transaction, applyResult.Error, cancellationToken);
             }
-
-            await dbContext.BalanceEntries.AddAsync(
-                BalanceEntry.Record(
-                    toAccount.Id,
-                    request.TransactionId,
-                    BalanceEntryType.Credit,
-                    request.Amount,
-                    toAccount.Balance,
-                    now),
-                cancellationToken);
-
-            var currencyCode = fromAccount.Currency.ToString();
-            await dbContext.ProcessedTransfers.AddAsync(
-                new ProcessedTransfer(
-                    request.TransactionId,
-                    fromAccount.Id,
-                    toAccount.Id,
-                    fromAccount.ClientId,
-                    toAccount.ClientId,
-                    currencyCode,
-                    request.Amount,
-                    request.FeeAmount,
-                    now),
-                cancellationToken);
 
             await dbContext.SaveChangesAsync(cancellationToken);
             if (transaction is not null)
@@ -467,14 +313,7 @@ internal sealed class AccountRepository(
                 await transaction.CommitAsync(cancellationToken);
             }
 
-            return Result.Success(new TransferExecutionResult(
-                fromAccount.Id,
-                toAccount.Id,
-                fromAccount.ClientId,
-                toAccount.ClientId,
-                currencyCode,
-                request.Amount,
-                request.FeeAmount));
+            return applyResult;
         }
         catch
         {
@@ -493,6 +332,245 @@ internal sealed class AccountRepository(
                 await transaction.DisposeAsync();
             }
         }
+    }
+
+    private static DomainError? ValidateTransferRequest(TransferExecutionRequest request)
+    {
+        if (request.TransactionId == Guid.Empty)
+        {
+            return DomainError.Validation("Accounts.InvalidTransactionId", "Transaction identifier is required.");
+        }
+
+        if (request.FromAccountId == Guid.Empty || request.ToAccountId == Guid.Empty)
+        {
+            return DomainError.Validation("Accounts.InvalidAccountId", "Source and destination account identifiers are required.");
+        }
+
+        if (request.FromAccountId == request.ToAccountId)
+        {
+            return DomainError.Validation("Accounts.SameAccount", "Source and destination accounts must differ.");
+        }
+
+        if (!MoneyValidation.IsValidPositiveAmount(request.Amount))
+        {
+            return DomainError.Validation(
+                "Accounts.InvalidAmount",
+                "Transfer amount must be greater than zero with at most 2 decimal places.");
+        }
+
+        if (!MoneyValidation.IsValidNonNegativeAmount(request.FeeAmount))
+        {
+            return DomainError.Validation(
+                "Accounts.InvalidFeeAmount",
+                "Fee amount must be non-negative with at most 2 decimal places.");
+        }
+
+        if (string.IsNullOrWhiteSpace(request.ExpectedCurrency))
+        {
+            return DomainError.Validation("Accounts.InvalidCurrency", "Expected currency is required.");
+        }
+
+        return null;
+    }
+
+    private async Task<Result<TransferExecutionResult>?> TryHandleProcessedTransferAsync(
+        TransferExecutionRequest request,
+        Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? transaction,
+        CancellationToken cancellationToken)
+    {
+        var existingTransfer = await dbContext.ProcessedTransfers
+            .AsNoTracking()
+            .FirstOrDefaultAsync(p => p.TransactionId == request.TransactionId, cancellationToken);
+
+        if (existingTransfer is null)
+        {
+            return null;
+        }
+
+        if (existingTransfer.FromAccountId != request.FromAccountId ||
+            existingTransfer.ToAccountId != request.ToAccountId ||
+            existingTransfer.Amount != request.Amount ||
+            existingTransfer.FeeAmount != request.FeeAmount ||
+            !string.Equals(existingTransfer.Currency, request.ExpectedCurrency, StringComparison.OrdinalIgnoreCase))
+        {
+            return await AbortTransferAsync(
+                transaction,
+                DomainError.Conflict(
+                    "Accounts.TransferIdConflict",
+                    "TransactionId was already processed with different transfer parameters."),
+                cancellationToken);
+        }
+
+        DetachAccountEntities();
+        if (transaction is not null)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+        }
+
+        return Result.Success(new TransferExecutionResult(
+            existingTransfer.FromAccountId,
+            existingTransfer.ToAccountId,
+            existingTransfer.FromClientId,
+            existingTransfer.ToClientId,
+            existingTransfer.Currency,
+            existingTransfer.Amount,
+            existingTransfer.FeeAmount));
+    }
+
+    private async Task<DomainError?> ValidateTransferEligibilityAsync(
+        Account? fromAccount,
+        Account? toAccount,
+        TransferExecutionRequest request,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        if (fromAccount is null)
+        {
+            return DomainError.NotFound("Accounts.SourceNotFound", "Source account was not found.");
+        }
+
+        if (toAccount is null)
+        {
+            return DomainError.NotFound("Accounts.DestinationNotFound", "Destination account was not found.");
+        }
+
+        if (fromAccount.Status != AccountStatus.Active)
+        {
+            return DomainError.Conflict("Accounts.NotActive", "Source account must be active to debit funds.");
+        }
+
+        if (toAccount.Status != AccountStatus.Active)
+        {
+            return DomainError.Conflict("Accounts.NotActive", "Destination account must be active to credit funds.");
+        }
+
+        if (fromAccount.Currency != toAccount.Currency ||
+            !string.Equals(fromAccount.Currency.ToString(), request.ExpectedCurrency, StringComparison.OrdinalIgnoreCase))
+        {
+            return DomainError.Conflict("Accounts.CurrencyMismatch", "Transfers require matching account currencies.");
+        }
+
+        var limit = await dbContext.AccountLimits
+            .AsNoTracking()
+            .FirstOrDefaultAsync(l => l.AccountId == fromAccount.Id, cancellationToken)
+            ?? AccountLimit.CreateDefault(fromAccount.Id, false, now);
+
+        if (request.Amount > limit.SingleTransferLimit)
+        {
+            return DomainError.Conflict(
+                "Accounts.SingleTransferLimitExceeded",
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"Transfer amount {request.Amount:F2} exceeds single transfer limit {limit.SingleTransferLimit:F2}."));
+        }
+
+        var dayStartUtc = new DateTimeOffset(now.UtcDateTime.Date, TimeSpan.Zero);
+        var dailySpent = await dbContext.BalanceEntries
+            .AsNoTracking()
+            .Where(e =>
+                e.AccountId == fromAccount.Id &&
+                e.EntryType == BalanceEntryType.Debit &&
+                e.CreatedAtUtc >= dayStartUtc)
+            .SumAsync(e => (decimal?)e.Amount, cancellationToken) ?? 0m;
+
+        if (dailySpent + request.Amount > limit.DailyTransferLimit)
+        {
+            return DomainError.Conflict(
+                "Accounts.DailyTransferLimitExceeded",
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"Transfer exceeds daily transfer limit {limit.DailyTransferLimit:F2}."));
+        }
+
+        var totalRequired = request.Amount + request.FeeAmount;
+        if (fromAccount.AvailableBalance < totalRequired)
+        {
+            return DomainError.Conflict("Accounts.InsufficientFunds", "Insufficient available funds on source account.");
+        }
+
+        return null;
+    }
+
+    private async Task<Result<TransferExecutionResult>> ApplyTransferLedgerEntriesAsync(
+        Account fromAccount,
+        Account toAccount,
+        TransferExecutionRequest request,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var debitResult = fromAccount.Debit(request.Amount);
+        if (debitResult.IsFailure)
+        {
+            return Result.Failure<TransferExecutionResult>(debitResult.Error);
+        }
+
+        await dbContext.BalanceEntries.AddAsync(
+            BalanceEntry.Record(
+                fromAccount.Id,
+                request.TransactionId,
+                BalanceEntryType.Debit,
+                request.Amount,
+                fromAccount.Balance,
+                now),
+            cancellationToken);
+
+        if (request.FeeAmount > 0m)
+        {
+            var feeDebitResult = fromAccount.Debit(request.FeeAmount);
+            if (feeDebitResult.IsFailure)
+            {
+                return Result.Failure<TransferExecutionResult>(feeDebitResult.Error);
+            }
+
+            await dbContext.BalanceEntries.AddAsync(
+                BalanceEntry.Record(
+                    fromAccount.Id,
+                    request.TransactionId,
+                    BalanceEntryType.Fee,
+                    request.FeeAmount,
+                    fromAccount.Balance,
+                    now),
+                cancellationToken);
+        }
+
+        var creditResult = toAccount.Credit(request.Amount);
+        if (creditResult.IsFailure)
+        {
+            return Result.Failure<TransferExecutionResult>(creditResult.Error);
+        }
+
+        await dbContext.BalanceEntries.AddAsync(
+            BalanceEntry.Record(
+                toAccount.Id,
+                request.TransactionId,
+                BalanceEntryType.Credit,
+                request.Amount,
+                toAccount.Balance,
+                now),
+            cancellationToken);
+
+        var currencyCode = fromAccount.Currency.ToString();
+        await dbContext.ProcessedTransfers.AddAsync(
+            new ProcessedTransfer(
+                request.TransactionId,
+                fromAccount.Id,
+                toAccount.Id,
+                fromAccount.ClientId,
+                toAccount.ClientId,
+                currencyCode,
+                request.Amount,
+                request.FeeAmount,
+                now),
+            cancellationToken);
+
+        return Result.Success(new TransferExecutionResult(
+            fromAccount.Id,
+            toAccount.Id,
+            fromAccount.ClientId,
+            toAccount.ClientId,
+            currencyCode,
+            request.Amount,
+            request.FeeAmount));
     }
 
     private async Task<Result<TResult>> ExecuteWithLockedAccountAsync<TResult>(

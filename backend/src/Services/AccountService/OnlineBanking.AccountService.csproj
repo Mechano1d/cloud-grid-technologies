@@ -15,4 +15,8 @@
     <ProjectReference Include="..\..\Monolith\OnlineBanking.Module.Accounts\OnlineBanking.Module.Accounts.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="OnlineBanking.UnitTests" />
+  </ItemGroup>
+
 </Project>
