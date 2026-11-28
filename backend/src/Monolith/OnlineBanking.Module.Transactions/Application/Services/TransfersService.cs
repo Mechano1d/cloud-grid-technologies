@@ -4,6 +4,7 @@ using OnlineBanking.Module.Transactions.Application.Abstractions;
 using OnlineBanking.Module.Transactions.Application.Dtos;
 using OnlineBanking.Module.Transactions.Domain;
 using OnlineBanking.Shared.Contracts;
+using OnlineBanking.Shared.Events;
 using OnlineBanking.Shared.Results;
 using OnlineBanking.Shared.Time;
 using OnlineBanking.Shared.Validation;
@@ -12,15 +13,25 @@ namespace OnlineBanking.Module.Transactions.Application.Services;
 
 public sealed partial class TransfersService(
     ITransactionRepository transactionRepository,
+    ITransactionCategoryRepository categoryRepository,
     IAccountsApi accountsApi,
     IClientsApi clientsApi,
+    IIntegrationEventOutbox outbox,
+    ICorrelationContext correlationContext,
     ICurrentUser currentUser,
     IDateTimeProvider dateTimeProvider,
     ILogger<TransfersService> logger)
 {
-    public async Task<Result<TransactionResponse>> CreateTransferAsync(
+    public Task<Result<TransactionResponse>> CreateTransferAsync(
         CreateTransferRequest request,
         string? idempotencyKey,
+        CancellationToken cancellationToken = default) =>
+        CreateTransferInternalAsync(request, idempotencyKey, TransactionType.InternalTransfer, cancellationToken);
+
+    internal async Task<Result<TransactionResponse>> CreateTransferInternalAsync(
+        CreateTransferRequest request,
+        string? idempotencyKey,
+        TransactionType transactionType,
         CancellationToken cancellationToken = default)
     {
         if (!currentUser.TryGetClientId(out var clientId))
@@ -57,7 +68,13 @@ public sealed partial class TransfersService(
 
             if (existing is not null)
             {
-                return EvaluateIdempotentReplay(existing, request.FromAccountId, normalizedToIban, request.Amount, normalizedDescription);
+                return await EvaluateIdempotentReplayAsync(
+                    existing,
+                    request.FromAccountId,
+                    normalizedToIban,
+                    request.Amount,
+                    normalizedDescription,
+                    cancellationToken);
             }
         }
 
@@ -66,6 +83,16 @@ public sealed partial class TransfersService(
             return Result.Failure<TransactionResponse>(DomainError.Validation(
                 "Transactions.InvalidAmount",
                 "Transfer amount must be greater than zero with at most 2 decimal places."));
+        }
+
+        var hasExplicitCategory = !string.IsNullOrWhiteSpace(request.CategoryCode);
+        var resolvedCategoryCode = CategoryClassifier.ResolveCode(request.CategoryCode, normalizedDescription);
+        var category = await categoryRepository.GetByCodeAsync(resolvedCategoryCode, cancellationToken);
+        if (hasExplicitCategory && category is null)
+        {
+            return Result.Failure<TransactionResponse>(DomainError.Validation(
+                "Transactions.CategoryNotFound",
+                $"Transaction category '{resolvedCategoryCode}' does not exist."));
         }
 
         var fromAccount = await accountsApi.GetByIdAsync(request.FromAccountId, cancellationToken);
@@ -91,6 +118,10 @@ public sealed partial class TransfersService(
                 "Destination account for the specified IBAN was not found."));
         }
 
+        var feeAmount = TransactionFeeCalculator.Calculate(
+            request.Amount,
+            fromAccount.ClientId == toAccount.ClientId);
+
         var pendingResult = Transaction.CreatePending(
             clientId,
             fromAccount.Id,
@@ -100,7 +131,10 @@ public sealed partial class TransfersService(
             fromAccount.Currency,
             normalizedDescription,
             normalizedKey,
-            dateTimeProvider.UtcNow);
+            dateTimeProvider.UtcNow,
+            type: transactionType,
+            categoryId: category?.Id,
+            feeAmount: feeAmount);
 
         if (pendingResult.IsFailure)
         {
@@ -120,12 +154,13 @@ public sealed partial class TransfersService(
 
                 if (concurrentExisting is not null)
                 {
-                    return EvaluateIdempotentReplay(
+                    return await EvaluateIdempotentReplayAsync(
                         concurrentExisting,
                         request.FromAccountId,
                         normalizedToIban,
                         request.Amount,
-                        normalizedDescription);
+                        normalizedDescription,
+                        cancellationToken);
                 }
             }
 
@@ -143,15 +178,32 @@ public sealed partial class TransfersService(
                     fromAccount.Id,
                     toAccount.Id,
                     request.Amount,
-                    fromAccount.Currency),
+                    fromAccount.Currency,
+                    feeAmount),
                 cancellationToken);
         }
         catch (Exception ex)
         {
+            var failedAt = dateTimeProvider.UtcNow;
             var failureError = DomainError.Conflict(
                 "Transactions.ExecutionFailed",
                 "Transfer execution failed unexpectedly.");
-            transaction.MarkFailed(failureError, dateTimeProvider.UtcNow);
+            transaction.MarkFailed(failureError, failedAt);
+            await outbox.EnqueueAsync(
+                new PaymentFailedEvent(
+                    Guid.NewGuid(),
+                    failedAt,
+                    correlationContext.CorrelationId,
+                    transaction.Id,
+                    transaction.FromAccountId,
+                    transaction.ToAccountId,
+                    clientId,
+                    transaction.ToIban,
+                    transaction.Amount,
+                    transaction.Currency,
+                    failureError.Code,
+                    failureError.Message),
+                CancellationToken.None);
             await transactionRepository.SaveChangesAsync(CancellationToken.None);
             LogTransferException(logger, ex, transaction.Id, fromAccount.Id, toAccount.Id);
             throw;
@@ -159,17 +211,51 @@ public sealed partial class TransfersService(
 
         if (executionResult.IsFailure)
         {
-            transaction.MarkFailed(executionResult.Error, dateTimeProvider.UtcNow);
+            var failedAt = dateTimeProvider.UtcNow;
+            transaction.MarkFailed(executionResult.Error, failedAt);
+            await outbox.EnqueueAsync(
+                new PaymentFailedEvent(
+                    Guid.NewGuid(),
+                    failedAt,
+                    correlationContext.CorrelationId,
+                    transaction.Id,
+                    transaction.FromAccountId,
+                    transaction.ToAccountId,
+                    clientId,
+                    transaction.ToIban,
+                    transaction.Amount,
+                    transaction.Currency,
+                    executionResult.Error.Code,
+                    executionResult.Error.Message),
+                CancellationToken.None);
             await transactionRepository.SaveChangesAsync(CancellationToken.None);
             LogTransferFailed(logger, transaction.Id, fromAccount.Id, toAccount.Id, executionResult.Error.Code);
             return Result.Failure<TransactionResponse>(executionResult.Error);
         }
 
-        transaction.MarkCompleted(dateTimeProvider.UtcNow);
+        var completedAt = dateTimeProvider.UtcNow;
+        var executed = executionResult.Value;
+        transaction.MarkCompleted(completedAt);
+        await outbox.EnqueueAsync(
+            new PaymentCompletedEvent(
+                Guid.NewGuid(),
+                completedAt,
+                correlationContext.CorrelationId,
+                transaction.Id,
+                executed.FromAccountId,
+                executed.ToAccountId,
+                executed.FromClientId,
+                executed.ToClientId,
+                transaction.ToIban,
+                executed.Amount,
+                executed.FeeAmount,
+                executed.Currency,
+                transaction.Description),
+            CancellationToken.None);
         await transactionRepository.SaveChangesAsync(CancellationToken.None);
         LogTransferCompleted(logger, transaction.Id, fromAccount.Id, toAccount.Id, request.Amount, fromAccount.Currency);
 
-        return Result.Success(MapToResponse(transaction));
+        return Result.Success(MapToResponse(transaction, category?.Code));
     }
 
     public async Task<Result<TransactionPageResponse>> ListAsync(
@@ -239,8 +325,21 @@ public sealed partial class TransfersService(
             pageSize,
             cancellationToken);
 
+        var categoryIds = items
+            .Where(t => t.CategoryId.HasValue)
+            .Select(t => t.CategoryId!.Value)
+            .Distinct()
+            .ToList();
+
+        var categoryCodeMap = categoryIds.Count > 0
+            ? await categoryRepository.GetCodeMapByIdsAsync(categoryIds, cancellationToken)
+            : new Dictionary<Guid, string>();
+
         return Result.Success(new TransactionPageResponse(
-            items.Select(MapToResponse).ToList(),
+            items.Select(t => MapToResponse(
+                t,
+                t.CategoryId.HasValue && categoryCodeMap.TryGetValue(t.CategoryId.Value, out var code) ? code : null))
+                .ToList(),
             page,
             pageSize,
             totalCount));
@@ -278,15 +377,83 @@ public sealed partial class TransfersService(
             }
         }
 
-        return Result.Success(MapToResponse(transaction));
+        string? categoryCode = null;
+        if (transaction.CategoryId.HasValue)
+        {
+            var map = await categoryRepository.GetCodeMapByIdsAsync([transaction.CategoryId.Value], cancellationToken);
+            map.TryGetValue(transaction.CategoryId.Value, out categoryCode);
+        }
+
+        return Result.Success(MapToResponse(transaction, categoryCode));
     }
 
-    private static Result<TransactionResponse> EvaluateIdempotentReplay(
+    public async Task<Result<AccountAggregatesResponse>> GetAccountAggregatesAsync(
+        Guid accountId,
+        int periodMonths,
+        CancellationToken cancellationToken = default)
+    {
+        if (!currentUser.TryGetClientId(out var clientId))
+        {
+            return Result.Failure<AccountAggregatesResponse>(DomainError.Unauthorized(
+                "Auth.Unauthenticated",
+                "Authentication is required."));
+        }
+
+        if (periodMonths is < 1 or > 24)
+        {
+            return Result.Failure<AccountAggregatesResponse>(DomainError.Validation(
+                "Transactions.InvalidPeriodMonths",
+                "Period must be between 1 and 24 months."));
+        }
+
+        var account = await accountsApi.GetByIdAsync(accountId, cancellationToken);
+        if (account is null)
+        {
+            return Result.Failure<AccountAggregatesResponse>(DomainError.NotFound(
+                "Accounts.NotFound",
+                "Account was not found."));
+        }
+
+        if (!currentUser.IsAdmin && account.ClientId != clientId)
+        {
+            return Result.Failure<AccountAggregatesResponse>(DomainError.Forbidden(
+                "Accounts.Forbidden",
+                "You do not have access to this account's aggregates."));
+        }
+
+        var toUtc = dateTimeProvider.UtcNow;
+        var fromUtc = toUtc.AddMonths(-periodMonths);
+        var agg = await transactionRepository.GetAccountAggregatesAsync(accountId, fromUtc, toUtc, cancellationToken);
+        var avgMonthlyTurnover = Math.Round(
+            (agg.TotalIncome + agg.TotalExpense) / periodMonths,
+            2,
+            MidpointRounding.AwayFromZero);
+
+        return Result.Success(new AccountAggregatesResponse(
+            accountId,
+            periodMonths,
+            fromUtc,
+            toUtc,
+            agg.TotalIncome,
+            agg.TotalExpense,
+            agg.TotalFees,
+            avgMonthlyTurnover,
+            agg.CompletedTransactionCount,
+            agg.FailedTransactionCount,
+            agg.CategoryBreakdown.Select(c => new CategorySpendingAggregate(
+                c.CategoryCode,
+                c.CategoryName,
+                c.TotalAmount,
+                c.TransactionCount)).ToList()));
+    }
+
+    private async Task<Result<TransactionResponse>> EvaluateIdempotentReplayAsync(
         Transaction existing,
         Guid fromAccountId,
         string normalizedToIban,
         decimal amount,
-        string? normalizedDescription)
+        string? normalizedDescription,
+        CancellationToken cancellationToken)
     {
         if (existing.FromAccountId != fromAccountId ||
             existing.Amount != amount ||
@@ -298,17 +465,26 @@ public sealed partial class TransfersService(
                 "Idempotency-Key was already used with different transfer parameters."));
         }
 
-        return existing.Status switch
+        if (existing.Status == TransactionStatus.Completed)
         {
-            TransactionStatus.Completed => Result.Success(MapToResponse(existing)),
-            TransactionStatus.Failed => Result.Failure<TransactionResponse>(existing.GetFailureDomainError()),
-            _ => Result.Failure<TransactionResponse>(DomainError.Conflict(
+            string? categoryCode = null;
+            if (existing.CategoryId.HasValue)
+            {
+                var map = await categoryRepository.GetCodeMapByIdsAsync([existing.CategoryId.Value], cancellationToken);
+                map.TryGetValue(existing.CategoryId.Value, out categoryCode);
+            }
+
+            return Result.Success(MapToResponse(existing, categoryCode));
+        }
+
+        return existing.Status == TransactionStatus.Failed
+            ? Result.Failure<TransactionResponse>(existing.GetFailureDomainError())
+            : Result.Failure<TransactionResponse>(DomainError.Conflict(
                 "Transactions.InProgress",
-                "Transfer is currently in progress."))
-        };
+                "Transfer is currently in progress."));
     }
 
-    private static TransactionResponse MapToResponse(Transaction transaction) =>
+    private static TransactionResponse MapToResponse(Transaction transaction, string? categoryCode) =>
         new(
             transaction.Id,
             transaction.FromAccountId,
@@ -320,7 +496,9 @@ public sealed partial class TransfersService(
             transaction.Type.ToString(),
             transaction.Description,
             transaction.IdempotencyKey,
-            transaction.CreatedAtUtc);
+            transaction.CreatedAtUtc,
+            transaction.FeeAmount,
+            categoryCode);
 
     [LoggerMessage(
         EventId = 4001,
