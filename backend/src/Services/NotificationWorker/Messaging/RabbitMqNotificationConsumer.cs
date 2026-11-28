@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
 using OnlineBanking.Infrastructure.Messaging;
+using OnlineBanking.Infrastructure.Observability;
 using OnlineBanking.NotificationWorker.Services;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
@@ -12,7 +13,8 @@ namespace OnlineBanking.NotificationWorker.Messaging;
 public sealed partial class RabbitMqNotificationConsumer(
     IServiceScopeFactory scopeFactory,
     IOptions<RabbitMqOptions> rabbitMqOptions,
-    ILogger<RabbitMqNotificationConsumer> logger) : BackgroundService
+    ILogger<RabbitMqNotificationConsumer> logger,
+    BankingMetrics? metrics = null) : BackgroundService
 {
     private volatile bool _isConnected;
 
@@ -156,6 +158,7 @@ public sealed partial class RabbitMqNotificationConsumer(
         catch (JsonException ex)
         {
             LogMalformedMessage(logger, ex, ea.RoutingKey);
+            metrics?.RecordNotificationProcessed("dlq");
             await TryNackAsync(channel, ea.DeliveryTag, requeue: false, stoppingToken);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -175,6 +178,10 @@ public sealed partial class RabbitMqNotificationConsumer(
                 {
                     return;
                 }
+            }
+            else
+            {
+                metrics?.RecordNotificationProcessed("dlq");
             }
 
             await TryNackAsync(channel, ea.DeliveryTag, requeue, stoppingToken);

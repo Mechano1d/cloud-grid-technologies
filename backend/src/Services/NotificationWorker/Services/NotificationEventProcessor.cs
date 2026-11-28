@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using OnlineBanking.Infrastructure.Observability;
 using OnlineBanking.Module.Notifications.Domain;
 using OnlineBanking.NotificationWorker.Data;
 using OnlineBanking.Shared.Events;
@@ -12,7 +13,8 @@ namespace OnlineBanking.NotificationWorker.Services;
 public sealed partial class NotificationEventProcessor(
     NotificationsWorkerDbContext dbContext,
     IDateTimeProvider dateTimeProvider,
-    ILogger<NotificationEventProcessor> logger)
+    ILogger<NotificationEventProcessor> logger,
+    BankingMetrics? metrics = null)
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -291,6 +293,7 @@ public sealed partial class NotificationEventProcessor(
             if (loggedChannels.Contains(template.Channel))
             {
                 LogIdempotentSkip(logger, eventId, clientId, template.Channel);
+                metrics?.RecordNotificationProcessed("skipped");
                 continue;
             }
 
@@ -386,6 +389,11 @@ public sealed partial class NotificationEventProcessor(
         try
         {
             await dbContext.SaveChangesAsync(cancellationToken);
+            foreach (var entry in pendingLogs)
+            {
+                RecordEntryMetric(entry);
+            }
+
             return;
         }
         catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
@@ -402,14 +410,19 @@ public sealed partial class NotificationEventProcessor(
             try
             {
                 await dbContext.SaveChangesAsync(cancellationToken);
+                RecordEntryMetric(entry);
             }
             catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
             {
                 dbContext.Entry(entry).State = EntityState.Detached;
                 LogIdempotentSkip(logger, eventId, clientId, entry.Channel);
+                metrics?.RecordNotificationProcessed("skipped");
             }
         }
     }
+
+    private void RecordEntryMetric(NotificationLog entry) =>
+        metrics?.RecordNotificationProcessed(entry.Status == NotificationStatus.Sent ? "sent" : "skipped");
 
     private async Task<ClientNotificationPreference> EnsurePreferenceAsync(
         Guid clientId,

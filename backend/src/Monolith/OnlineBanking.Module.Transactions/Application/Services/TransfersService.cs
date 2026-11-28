@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using OnlineBanking.Infrastructure.Auth;
+using OnlineBanking.Infrastructure.Observability;
 using OnlineBanking.Module.Transactions.Application.Abstractions;
 using OnlineBanking.Module.Transactions.Application.Dtos;
 using OnlineBanking.Module.Transactions.Domain;
@@ -16,7 +18,8 @@ public sealed class TransfersService(
     IClientsApi clientsApi,
     ITransferExecutionCoordinator transferExecutionCoordinator,
     ICurrentUser currentUser,
-    IDateTimeProvider dateTimeProvider)
+    IDateTimeProvider dateTimeProvider,
+    BankingMetrics? metrics = null)
 {
     public Task<Result<TransactionResponse>> CreateTransferAsync(
         CreateTransferRequest request,
@@ -208,15 +211,32 @@ public sealed class TransfersService(
                 "Duplicate transfer request."));
         }
 
-        var execution = await transferExecutionCoordinator.ExecuteAsync(
-            transaction,
-            clientId,
-            fromAccount.Id,
-            toAccount.Id,
-            request.Amount,
-            fromAccount.Currency,
-            feeAmount,
-            cancellationToken);
+        var startedAt = Stopwatch.GetTimestamp();
+        Result execution;
+        try
+        {
+            execution = await transferExecutionCoordinator.ExecuteAsync(
+                transaction,
+                clientId,
+                fromAccount.Id,
+                toAccount.Id,
+                request.Amount,
+                fromAccount.Currency,
+                feeAmount,
+                cancellationToken);
+        }
+        catch
+        {
+            metrics?.RecordTransfer("failed", fromAccount.Currency, Stopwatch.GetElapsedTime(startedAt).TotalSeconds);
+            throw;
+        }
+
+        var status = execution.IsSuccess
+            ? "completed"
+            : string.Equals(execution.Error.Code, "Transactions.ExecutionIndeterminate", StringComparison.Ordinal)
+                ? "indeterminate"
+                : "failed";
+        metrics?.RecordTransfer(status, fromAccount.Currency, Stopwatch.GetElapsedTime(startedAt).TotalSeconds);
 
         return execution.IsFailure
             ? Result.Failure<TransactionResponse>(execution.Error)
