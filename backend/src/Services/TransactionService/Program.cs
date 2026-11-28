@@ -1,14 +1,16 @@
+using Microsoft.EntityFrameworkCore;
 using OnlineBanking.Module.Transactions;
 using OnlineBanking.Module.Transactions.Application.Abstractions;
 using OnlineBanking.ServiceChassis.Hosting;
 using OnlineBanking.ServiceChassis.Http;
 using OnlineBanking.ServiceChassis.Persistence;
 using OnlineBanking.Shared.Contracts;
-using OnlineBanking.Shared.Events;
+using OnlineBanking.Shared.Time;
 using OnlineBanking.TransactionService.Clients;
 using OnlineBanking.TransactionService.Data;
 using OnlineBanking.TransactionService.Data.Repositories;
 using OnlineBanking.TransactionService.Orchestration;
+using OnlineBanking.TransactionService.Seeding;
 
 if (await ServiceWebDefaults.RunHealthCheckCliAsync(args) is { } exitCode)
 {
@@ -23,7 +25,7 @@ builder.AddServiceWebDefaults(
     typeof(TransactionsModule).Assembly);
 
 builder.Services.AddServiceDbContext<TransactionsDbContext>(builder.Configuration, TransactionsDbContext.SchemaName);
-builder.Services.AddScoped<IIntegrationEventOutbox, EfServiceOutbox<TransactionsDbContext>>();
+builder.Services.AddServiceOutboxPublisher<TransactionsDbContext>();
 builder.Services.AddScoped<ITransactionRepository, TransactionRepository>();
 builder.Services.AddScoped<ITransactionCategoryRepository, TransactionCategoryRepository>();
 builder.Services.AddScoped<IPaymentTemplateRepository, PaymentTemplateRepository>();
@@ -36,6 +38,17 @@ builder.Services.AddScoped<ITransferExecutionCoordinator, DistributedTransferExe
 builder.Services.AddTransactionsModule();
 
 var app = builder.Build();
+
+var applyMigrations = app.Configuration.GetValue<bool>("Database:ApplyMigrationsOnStartup");
+if (applyMigrations)
+{
+    await using var scope = app.Services.CreateAsyncScope();
+    var dbContext = scope.ServiceProvider.GetRequiredService<TransactionsDbContext>();
+    var dateTimeProvider = scope.ServiceProvider.GetRequiredService<IDateTimeProvider>();
+
+    await dbContext.Database.MigrateAsync();
+    await TransactionReferenceDataSeeder.SeedAsync(dbContext, dateTimeProvider);
+}
 
 app.UseServiceWebDefaults();
 app.MapServiceHealthEndpoint("online-banking-transaction-service");
