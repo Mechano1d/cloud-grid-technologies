@@ -1,8 +1,10 @@
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using OnlineBanking.Infrastructure.Auth;
 using OnlineBanking.Module.Clients.Application.Abstractions;
 using OnlineBanking.Module.Clients.Application.Dtos;
 using OnlineBanking.Module.Clients.Domain;
+using OnlineBanking.Shared.Events;
 using OnlineBanking.Shared.Results;
 using OnlineBanking.Shared.Time;
 
@@ -10,8 +12,14 @@ namespace OnlineBanking.Module.Clients.Application.Services;
 
 public sealed partial class AuthService(
     IClientRepository clientRepository,
+    IClientSessionRepository sessionRepository,
+    IIntegrationEventOutbox outbox,
+    ICorrelationContext correlationContext,
+    ICurrentUser currentUser,
     IPasswordHasherService passwordHasher,
     IJwtTokenGenerator jwtTokenGenerator,
+    IRefreshTokenGenerator refreshTokenGenerator,
+    IOptions<JwtOptions> jwtOptions,
     IDateTimeProvider dateTimeProvider,
     ILogger<AuthService> logger)
 {
@@ -36,6 +44,7 @@ public sealed partial class AuthService(
                 "A client with the specified email or tax ID already exists."));
         }
 
+        var now = dateTimeProvider.UtcNow;
         var passwordHash = passwordHasher.Hash(request.Password);
         var clientResult = Client.Create(
             request.FullName,
@@ -44,7 +53,7 @@ public sealed partial class AuthService(
             request.BirthDate,
             normalizedTaxId,
             passwordHash,
-            dateTimeProvider.UtcNow,
+            now,
             ClientRole.Client);
 
         if (clientResult.IsFailure)
@@ -53,7 +62,27 @@ public sealed partial class AuthService(
         }
 
         var client = clientResult.Value;
+        var (rawRefreshToken, sessionResult) = CreateSession(client.Id, now);
+        if (sessionResult.IsFailure)
+        {
+            return Result.Failure<AuthResponse>(sessionResult.Error);
+        }
+
         await clientRepository.AddAsync(client, cancellationToken);
+        await sessionRepository.AddAsync(sessionResult.Value, cancellationToken);
+        await outbox.EnqueueAsync(
+            new ClientRegisteredEvent(
+                Guid.NewGuid(),
+                now,
+                correlationContext.CorrelationId,
+                client.Id,
+                client.FullName,
+                client.Email,
+                client.Phone,
+                client.Status.ToString(),
+                client.KycStatus.ToString()),
+            cancellationToken);
+
         if (!await clientRepository.TrySaveChangesAsync(cancellationToken))
         {
             return Result.Failure<AuthResponse>(DomainError.Conflict(
@@ -62,13 +91,7 @@ public sealed partial class AuthService(
         }
 
         LogClientRegistered(logger, client.Id, client.Role);
-
-        var token = jwtTokenGenerator.Generate(client.Id, client.Email, client.Role.ToString());
-        return Result.Success(new AuthResponse(
-            token.AccessToken,
-            token.ExpiresInSeconds,
-            client.Id,
-            client.Role.ToString()));
+        return Result.Success(BuildAuthResponse(client, rawRefreshToken));
     }
 
     public async Task<Result<AuthResponse>> LoginAsync(
@@ -100,12 +123,155 @@ public sealed partial class AuthService(
                 "Client account is blocked."));
         }
 
+        var now = dateTimeProvider.UtcNow;
+        var (rawRefreshToken, sessionResult) = CreateSession(client.Id, now);
+        if (sessionResult.IsFailure)
+        {
+            return Result.Failure<AuthResponse>(sessionResult.Error);
+        }
+
+        await sessionRepository.AddAsync(sessionResult.Value, cancellationToken);
+        await sessionRepository.SaveChangesAsync(cancellationToken);
+
+        return Result.Success(BuildAuthResponse(client, rawRefreshToken));
+    }
+
+    public async Task<Result<AuthResponse>> RefreshAsync(
+        RefreshTokenRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(request.RefreshToken))
+        {
+            return Result.Failure<AuthResponse>(DomainError.Unauthorized(
+                "Auth.InvalidRefreshToken",
+                "Refresh token is invalid or expired."));
+        }
+
+        var hash = refreshTokenGenerator.HashToken(request.RefreshToken.Trim());
+        var session = await sessionRepository.GetByRefreshTokenHashAsync(hash, cancellationToken);
+        var now = dateTimeProvider.UtcNow;
+        if (session is null || !session.IsActive(now))
+        {
+            return Result.Failure<AuthResponse>(DomainError.Unauthorized(
+                "Auth.InvalidRefreshToken",
+                "Refresh token is invalid or expired."));
+        }
+
+        var client = await clientRepository.GetByIdAsNoTrackingAsync(session.ClientId, cancellationToken);
+        if (client is null || client.Status == ClientStatus.Blocked)
+        {
+            session.Revoke(now);
+            await sessionRepository.SaveChangesAsync(cancellationToken);
+            return Result.Failure<AuthResponse>(DomainError.Unauthorized(
+                "Auth.ClientBlocked",
+                "Client account is blocked."));
+        }
+
+        session.Revoke(now);
+        var (nextRawToken, nextSessionResult) = CreateSession(client.Id, now);
+        if (nextSessionResult.IsFailure)
+        {
+            return Result.Failure<AuthResponse>(nextSessionResult.Error);
+        }
+
+        await sessionRepository.AddAsync(nextSessionResult.Value, cancellationToken);
+        await sessionRepository.SaveChangesAsync(cancellationToken);
+
+        return Result.Success(BuildAuthResponse(client, nextRawToken));
+    }
+
+    public async Task<Result> LogoutAsync(
+        RefreshTokenRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (!currentUser.TryGetClientId(out var clientId))
+        {
+            return Result.Failure(DomainError.Unauthorized(
+                "Auth.Unauthenticated",
+                "Authentication is required."));
+        }
+
+        if (string.IsNullOrWhiteSpace(request.RefreshToken))
+        {
+            return Result.Failure(DomainError.Validation(
+                "Auth.InvalidRefreshToken",
+                "Refresh token is required."));
+        }
+
+        var hash = refreshTokenGenerator.HashToken(request.RefreshToken.Trim());
+        var session = await sessionRepository.GetByRefreshTokenHashAsync(hash, cancellationToken);
+        if (session is null || session.ClientId != clientId)
+        {
+            return Result.Failure(DomainError.NotFound(
+                "Auth.SessionNotFound",
+                "Session was not found."));
+        }
+
+        session.Revoke(dateTimeProvider.UtcNow);
+        await sessionRepository.SaveChangesAsync(cancellationToken);
+        return Result.Success();
+    }
+
+    public async Task<Result> LogoutAllAsync(CancellationToken cancellationToken = default)
+    {
+        if (!currentUser.TryGetClientId(out var clientId))
+        {
+            return Result.Failure(DomainError.Unauthorized(
+                "Auth.Unauthenticated",
+                "Authentication is required."));
+        }
+
+        await sessionRepository.RevokeAllActiveForClientAsync(clientId, dateTimeProvider.UtcNow, cancellationToken);
+        await sessionRepository.SaveChangesAsync(cancellationToken);
+        return Result.Success();
+    }
+
+    public async Task<Result<IReadOnlyList<ClientSessionResponse>>> ListSessionsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        if (!currentUser.TryGetClientId(out var clientId))
+        {
+            return Result.Failure<IReadOnlyList<ClientSessionResponse>>(DomainError.Unauthorized(
+                "Auth.Unauthenticated",
+                "Authentication is required."));
+        }
+
+        var now = dateTimeProvider.UtcNow;
+        var sessions = await sessionRepository.ListByClientIdAsync(clientId, cancellationToken);
+        IReadOnlyList<ClientSessionResponse> response = sessions
+            .Select(s => new ClientSessionResponse(
+                s.Id,
+                s.CreatedAtUtc,
+                s.ExpiresAtUtc,
+                s.RevokedAtUtc,
+                s.IsActive(now)))
+            .ToList();
+
+        return Result.Success(response);
+    }
+
+    private (string RawToken, Result<ClientSession> Session) CreateSession(Guid clientId, DateTimeOffset now)
+    {
+        var rawToken = refreshTokenGenerator.GenerateToken();
+        var hash = refreshTokenGenerator.HashToken(rawToken);
+        var refreshDays = Math.Clamp(jwtOptions.Value.RefreshTokenExpirationDays, 1, 90);
+        var session = ClientSession.Create(clientId, hash, now, now.AddDays(refreshDays));
+        return (rawToken, session);
+    }
+
+    private AuthResponse BuildAuthResponse(Client client, string rawRefreshToken)
+    {
         var token = jwtTokenGenerator.Generate(client.Id, client.Email, client.Role.ToString());
-        return Result.Success(new AuthResponse(
+        var refreshDays = Math.Clamp(jwtOptions.Value.RefreshTokenExpirationDays, 1, 90);
+        var refreshSeconds = checked(refreshDays * 24 * 60 * 60);
+
+        return new AuthResponse(
             token.AccessToken,
             token.ExpiresInSeconds,
             client.Id,
-            client.Role.ToString()));
+            client.Role.ToString(),
+            rawRefreshToken,
+            refreshSeconds);
     }
 
     [LoggerMessage(EventId = 2001, Level = LogLevel.Information, Message = "Client {ClientId} registered with role {Role}")]

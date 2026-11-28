@@ -11,6 +11,7 @@ public static class ClientsModule
     {
         services.AddScoped<AuthService>();
         services.AddScoped<ClientsService>();
+        services.AddScoped<KycService>();
         services.AddScoped<IClientsApi, ClientsApiAdapter>();
         return services;
     }
