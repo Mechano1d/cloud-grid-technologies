@@ -9,9 +9,16 @@ using OnlineBanking.Shared.Time;
 
 namespace OnlineBanking.AccountService.Data.Repositories;
 
+public interface IProcessedTransferReader
+{
+    Task<TransferExecutionResult?> GetProcessedTransferAsync(
+        Guid transactionId,
+        CancellationToken cancellationToken = default);
+}
+
 internal sealed class AccountRepository(
     AccountsDbContext dbContext,
-    IDateTimeProvider dateTimeProvider) : IAccountRepository
+    IDateTimeProvider dateTimeProvider) : IAccountRepository, IProcessedTransferReader
 {
     public Task<Account?> GetByIdAsNoTrackingAsync(Guid id, CancellationToken cancellationToken = default) =>
         dbContext.Accounts.AsNoTracking().FirstOrDefaultAsync(a => a.Id == id, cancellationToken);
