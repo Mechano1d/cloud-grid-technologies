@@ -2,16 +2,40 @@ using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.OpenApi;
+using OnlineBanking.Api.Messaging;
 using OnlineBanking.Infrastructure;
 using OnlineBanking.Infrastructure.Auth;
 using OnlineBanking.Infrastructure.Http;
 using OnlineBanking.Module.Accounts;
 using OnlineBanking.Module.Clients;
+using OnlineBanking.Module.Notifications;
 using OnlineBanking.Module.Transactions;
 using OnlineBanking.Persistence;
 using OnlineBanking.Persistence.Seeding;
 using OnlineBanking.Shared.Time;
 using Scalar.AspNetCore;
+
+if (args.Contains("--healthcheck", StringComparer.OrdinalIgnoreCase))
+{
+    var rawPort = Environment.GetEnvironmentVariable("PORT")
+        ?? Environment.GetEnvironmentVariable("ASPNETCORE_HTTP_PORTS")?.Split(';').FirstOrDefault();
+    var port = int.TryParse(rawPort?.Trim(), out var parsedPort) ? parsedPort : 8080;
+
+    using var httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
+    try
+    {
+        var response = await httpClient.GetAsync(new Uri($"http://127.0.0.1:{port}/health"));
+        return response.IsSuccessStatusCode ? 0 : 1;
+    }
+    catch (HttpRequestException)
+    {
+        return 1;
+    }
+    catch (TaskCanceledException)
+    {
+        return 1;
+    }
+}
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -20,12 +44,15 @@ builder.Services.AddPersistence(builder.Configuration);
 builder.Services.AddClientsModule();
 builder.Services.AddAccountsModule();
 builder.Services.AddTransactionsModule();
+builder.Services.AddNotificationsModule();
+builder.Services.AddHostedService<OutboxPublisherBackgroundService>();
 
 builder.Services
     .AddControllers()
     .AddApplicationPart(typeof(ClientsModule).Assembly)
     .AddApplicationPart(typeof(AccountsModule).Assembly)
     .AddApplicationPart(typeof(TransactionsModule).Assembly)
+    .AddApplicationPart(typeof(NotificationsModule).Assembly)
     .AddJsonOptions(options =>
     {
         options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter(allowIntegerValues: false));
@@ -37,8 +64,8 @@ builder.Services.AddOpenApi(options =>
 {
     options.AddDocumentTransformer((document, _, _) =>
     {
-        document.Info.Title = "Online Banking System — Lab 1 Monolith API";
-        document.Info.Version = "1.0.0";
+        document.Info.Title = "Online Banking System — Lab 2 Monolith API";
+        document.Info.Version = "2.0.0";
 
         document.Components ??= new OpenApiComponents();
         document.Components.SecuritySchemes ??= new Dictionary<string, IOpenApiSecurityScheme>();
@@ -106,14 +133,15 @@ if (applyMigrations || hasAdminBootstrap || seedDevData)
 {
     await using var scope = app.Services.CreateAsyncScope();
     var dbContext = scope.ServiceProvider.GetRequiredService<OnlineBankingDbContext>();
+    var dateTimeProvider = scope.ServiceProvider.GetRequiredService<IDateTimeProvider>();
 
     if (applyMigrations)
     {
         await dbContext.Database.MigrateAsync();
+        await SystemReferenceDataSeeder.SeedAsync(dbContext, dateTimeProvider);
     }
 
     var passwordHasher = scope.ServiceProvider.GetRequiredService<IPasswordHasherService>();
-    var dateTimeProvider = scope.ServiceProvider.GetRequiredService<IDateTimeProvider>();
 
     if (hasAdminBootstrap)
     {
@@ -128,6 +156,7 @@ if (applyMigrations || hasAdminBootstrap || seedDevData)
 
 app.UseExceptionHandler();
 app.UseStatusCodePages();
+app.UseMiddleware<CorrelationIdMiddleware>();
 
 if (app.Environment.IsDevelopment())
 {
@@ -141,5 +170,6 @@ app.UseAuthorization();
 app.MapControllers();
 
 app.Run();
+return 0;
 
 public partial class Program;
