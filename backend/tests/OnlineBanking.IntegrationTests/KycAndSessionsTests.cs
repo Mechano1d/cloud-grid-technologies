@@ -14,7 +14,8 @@ public sealed class KycAndSessionsTests(BankingApiFactory factory) : IAsyncLifet
     [Fact]
     public async Task RefreshToken_RotatesSession_AndRejectsReuseAndBlockedClient()
     {
-        var auth = await factory.RegisterClientAsync(Guid.NewGuid().ToString("N")[..10]);
+        var tag = Guid.NewGuid().ToString("N")[..10];
+        var auth = await factory.RegisterClientAsync(tag);
         Assert.False(string.IsNullOrWhiteSpace(auth.RefreshToken));
 
         using var anonClient = factory.CreateClient();
@@ -27,17 +28,35 @@ public sealed class KycAndSessionsTests(BankingApiFactory factory) : IAsyncLifet
         Assert.NotNull(rotated);
         Assert.NotEqual(auth.RefreshToken, rotated.RefreshToken);
 
+        using var userClient = factory.CreateAuthorizedClient(rotated.AccessToken);
+        var sessionsBeforeReuse = await userClient.GetFromJsonAsync<List<ClientSessionPayload>>(
+            new Uri("/api/v1/auth/sessions", UriKind.Relative),
+            BankingApiFactory.JsonOptions);
+        Assert.NotNull(sessionsBeforeReuse);
+        Assert.Contains(sessionsBeforeReuse, s => s.IsActive);
+
         var reuseOld = await anonClient.PostAsJsonAsync(
             new Uri("/api/v1/auth/refresh", UriKind.Relative),
             new { refreshToken = auth.RefreshToken });
         Assert.Equal(HttpStatusCode.Unauthorized, reuseOld.StatusCode);
 
-        using var userClient = factory.CreateAuthorizedClient(rotated.AccessToken);
-        var sessions = await userClient.GetFromJsonAsync<List<ClientSessionPayload>>(
+        var sessionsAfterReuse = await userClient.GetFromJsonAsync<List<ClientSessionPayload>>(
             new Uri("/api/v1/auth/sessions", UriKind.Relative),
             BankingApiFactory.JsonOptions);
-        Assert.NotNull(sessions);
-        Assert.Contains(sessions, s => s.IsActive);
+        Assert.NotNull(sessionsAfterReuse);
+        Assert.All(sessionsAfterReuse, s => Assert.False(s.IsActive));
+
+        var rotatedAfterReuse = await anonClient.PostAsJsonAsync(
+            new Uri("/api/v1/auth/refresh", UriKind.Relative),
+            new { refreshToken = rotated.RefreshToken });
+        Assert.Equal(HttpStatusCode.Unauthorized, rotatedAfterReuse.StatusCode);
+
+        var reloginRes = await anonClient.PostAsJsonAsync(
+            new Uri("/api/v1/auth/login", UriKind.Relative),
+            new { email = $"user-{tag}@example.com", password = "Password#2026!" });
+        Assert.Equal(HttpStatusCode.OK, reloginRes.StatusCode);
+        var freshAuth = await reloginRes.Content.ReadFromJsonAsync<AuthPayload>(BankingApiFactory.JsonOptions);
+        Assert.NotNull(freshAuth);
 
         var adminAuth = await factory.CreateAdminAsync(Guid.NewGuid().ToString("N")[..10]);
         using var adminClient = factory.CreateAuthorizedClient(adminAuth.AccessToken);
@@ -56,7 +75,7 @@ public sealed class KycAndSessionsTests(BankingApiFactory factory) : IAsyncLifet
 
         var refreshAfterBlock = await anonClient.PostAsJsonAsync(
             new Uri("/api/v1/auth/refresh", UriKind.Relative),
-            new { refreshToken = rotated.RefreshToken });
+            new { refreshToken = freshAuth.RefreshToken });
         Assert.Equal(HttpStatusCode.Unauthorized, refreshAfterBlock.StatusCode);
     }
 
