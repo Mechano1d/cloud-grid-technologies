@@ -19,6 +19,8 @@ public sealed record AccountAggregatesResult(
 public interface ITransactionRepository
 {
     Task<Transaction?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
+    Task<Transaction?> GetByIdForUpdateAsync(Guid id, CancellationToken cancellationToken = default) =>
+        GetByIdAsync(id, cancellationToken);
     Task<Transaction?> GetByIdempotencyKeyAsync(
         Guid initiatedByClientId,
         string idempotencyKey,

@@ -10,6 +10,13 @@ internal sealed class TransactionRepository(TransactionsDbContext dbContext) : I
     public Task<Transaction?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) =>
         dbContext.Transactions.AsNoTracking().FirstOrDefaultAsync(t => t.Id == id, cancellationToken);
 
+    public Task<Transaction?> GetByIdForUpdateAsync(Guid id, CancellationToken cancellationToken = default) =>
+        dbContext.Database.IsNpgsql()
+            ? dbContext.Transactions
+                .FromSqlInterpolated($"SELECT * FROM transactions.transactions WHERE id = {id} FOR UPDATE")
+                .FirstOrDefaultAsync(cancellationToken)
+            : dbContext.Transactions.FirstOrDefaultAsync(t => t.Id == id, cancellationToken);
+
     public Task<Transaction?> GetByIdempotencyKeyAsync(
         Guid initiatedByClientId,
         string idempotencyKey,

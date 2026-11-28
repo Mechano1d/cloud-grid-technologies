@@ -37,13 +37,6 @@ public sealed class TransfersService(
                 "Authentication is required."));
         }
 
-        if (!await clientsApi.IsActiveClientAsync(clientId, cancellationToken))
-        {
-            return Result.Failure<TransactionResponse>(DomainError.Forbidden(
-                "Clients.Inactive",
-                "Client account is not active."));
-        }
-
         var normalizedKey = string.IsNullOrWhiteSpace(idempotencyKey) ? null : idempotencyKey.Trim();
         if (normalizedKey is { Length: > 100 })
         {
@@ -52,11 +45,39 @@ public sealed class TransfersService(
                 "Idempotency-Key must not exceed 100 characters."));
         }
 
+        if (!MoneyValidation.IsValidPositiveAmount(request.Amount))
+        {
+            return Result.Failure<TransactionResponse>(DomainError.Validation(
+                "Transactions.InvalidAmount",
+                "Transfer amount must be greater than zero with at most 2 decimal places."));
+        }
+
         var normalizedToIban = request.ToIban?.Trim().ToUpperInvariant() ?? string.Empty;
         var normalizedDescription = string.IsNullOrWhiteSpace(request.Description) ? null : request.Description.Trim();
 
+        var hasExplicitCategory = !string.IsNullOrWhiteSpace(request.CategoryCode);
+        var resolvedCategoryCode = CategoryClassifier.ResolveCode(request.CategoryCode, normalizedDescription);
+        var category = await categoryRepository.GetByCodeAsync(resolvedCategoryCode, cancellationToken);
+        if (hasExplicitCategory && category is null)
+        {
+            return Result.Failure<TransactionResponse>(DomainError.Validation(
+                "Transactions.CategoryNotFound",
+                $"Transaction category '{resolvedCategoryCode}' does not exist."));
+        }
+
+        bool isActiveClient;
+        AccountSummaryDto? fromAccount;
+        AccountSummaryDto? toAccount;
+
         if (normalizedKey is not null)
         {
+            if (!await clientsApi.IsActiveClientAsync(clientId, cancellationToken))
+            {
+                return Result.Failure<TransactionResponse>(DomainError.Forbidden(
+                    "Clients.Inactive",
+                    "Client account is not active."));
+            }
+
             var existing = await transactionRepository.GetByIdempotencyKeyAsync(
                 clientId,
                 normalizedKey,
@@ -72,26 +93,49 @@ public sealed class TransfersService(
                     normalizedDescription,
                     cancellationToken);
             }
-        }
 
-        if (!MoneyValidation.IsValidPositiveAmount(request.Amount))
+            isActiveClient = true;
+            (fromAccount, toAccount) = await FetchAccountsAsync(
+                request.FromAccountId,
+                normalizedToIban,
+                transferExecutionCoordinator.SupportsConcurrentReads,
+                cancellationToken);
+        }
+        else if (transferExecutionCoordinator.SupportsConcurrentReads)
         {
-            return Result.Failure<TransactionResponse>(DomainError.Validation(
-                "Transactions.InvalidAmount",
-                "Transfer amount must be greater than zero with at most 2 decimal places."));
-        }
+            var clientActiveTask = clientsApi.IsActiveClientAsync(clientId, cancellationToken);
+            var fromAccountTask = accountsApi.GetByIdAsync(request.FromAccountId, cancellationToken);
+            var toAccountTask = accountsApi.GetByIbanAsync(normalizedToIban, cancellationToken);
+            await Task.WhenAll(clientActiveTask, fromAccountTask, toAccountTask);
 
-        var hasExplicitCategory = !string.IsNullOrWhiteSpace(request.CategoryCode);
-        var resolvedCategoryCode = CategoryClassifier.ResolveCode(request.CategoryCode, normalizedDescription);
-        var category = await categoryRepository.GetByCodeAsync(resolvedCategoryCode, cancellationToken);
-        if (hasExplicitCategory && category is null)
+            isActiveClient = await clientActiveTask;
+            fromAccount = await fromAccountTask;
+            toAccount = await toAccountTask;
+        }
+        else
         {
-            return Result.Failure<TransactionResponse>(DomainError.Validation(
-                "Transactions.CategoryNotFound",
-                $"Transaction category '{resolvedCategoryCode}' does not exist."));
+            isActiveClient = await clientsApi.IsActiveClientAsync(clientId, cancellationToken);
+            if (!isActiveClient)
+            {
+                return Result.Failure<TransactionResponse>(DomainError.Forbidden(
+                    "Clients.Inactive",
+                    "Client account is not active."));
+            }
+
+            (fromAccount, toAccount) = await FetchAccountsAsync(
+                request.FromAccountId,
+                normalizedToIban,
+                concurrent: false,
+                cancellationToken);
         }
 
-        var fromAccount = await accountsApi.GetByIdAsync(request.FromAccountId, cancellationToken);
+        if (!isActiveClient)
+        {
+            return Result.Failure<TransactionResponse>(DomainError.Forbidden(
+                "Clients.Inactive",
+                "Client account is not active."));
+        }
+
         if (fromAccount is null)
         {
             return Result.Failure<TransactionResponse>(DomainError.NotFound(
@@ -106,7 +150,6 @@ public sealed class TransfersService(
                 "You do not own the source account."));
         }
 
-        var toAccount = await accountsApi.GetByIbanAsync(normalizedToIban, cancellationToken);
         if (toAccount is null)
         {
             return Result.Failure<TransactionResponse>(DomainError.NotFound(
@@ -387,16 +430,15 @@ public sealed class TransfersService(
                 "Idempotency-Key was already used with different transfer parameters."));
         }
 
+        if (existing.Status == TransactionStatus.Pending &&
+            await transferExecutionCoordinator.TryReconcilePendingAsync(existing, cancellationToken))
+        {
+            return await BuildCompletedResponseAsync(existing, cancellationToken);
+        }
+
         if (existing.Status == TransactionStatus.Completed)
         {
-            string? categoryCode = null;
-            if (existing.CategoryId.HasValue)
-            {
-                var map = await categoryRepository.GetCodeMapByIdsAsync([existing.CategoryId.Value], cancellationToken);
-                map.TryGetValue(existing.CategoryId.Value, out categoryCode);
-            }
-
-            return Result.Success(MapToResponse(existing, categoryCode));
+            return await BuildCompletedResponseAsync(existing, cancellationToken);
         }
 
         return existing.Status == TransactionStatus.Failed
@@ -404,6 +446,41 @@ public sealed class TransfersService(
             : Result.Failure<TransactionResponse>(DomainError.Conflict(
                 "Transactions.InProgress",
                 "Transfer is currently in progress."));
+    }
+
+    private async Task<Result<TransactionResponse>> BuildCompletedResponseAsync(
+        Transaction transaction,
+        CancellationToken cancellationToken)
+    {
+        string? categoryCode = null;
+        if (transaction.CategoryId.HasValue)
+        {
+            var map = await categoryRepository.GetCodeMapByIdsAsync([transaction.CategoryId.Value], cancellationToken);
+            map.TryGetValue(transaction.CategoryId.Value, out categoryCode);
+        }
+
+        return Result.Success(MapToResponse(transaction, categoryCode));
+    }
+
+    private async Task<(AccountSummaryDto? FromAccount, AccountSummaryDto? ToAccount)> FetchAccountsAsync(
+        Guid fromAccountId,
+        string normalizedToIban,
+        bool concurrent,
+        CancellationToken cancellationToken)
+    {
+        if (concurrent)
+        {
+            var fromTask = accountsApi.GetByIdAsync(fromAccountId, cancellationToken);
+            var toTask = accountsApi.GetByIbanAsync(normalizedToIban, cancellationToken);
+            await Task.WhenAll(fromTask, toTask);
+            return (await fromTask, await toTask);
+        }
+
+        var fromAccount = await accountsApi.GetByIdAsync(fromAccountId, cancellationToken);
+        var toAccount = fromAccount is null
+            ? null
+            : await accountsApi.GetByIbanAsync(normalizedToIban, cancellationToken);
+        return (fromAccount, toAccount);
     }
 
     private static TransactionResponse MapToResponse(Transaction transaction, string? categoryCode) =>

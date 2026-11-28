@@ -28,6 +28,27 @@ public static class ServicePersistenceExtensions
         return services;
     }
 
+    public static async Task ExecuteWithSeedLockAsync(
+        this DbContext dbContext,
+        long lockKey,
+        Func<CancellationToken, Task> action,
+        CancellationToken cancellationToken = default)
+    {
+        if (!dbContext.Database.IsNpgsql() || dbContext.Database.CurrentTransaction is not null)
+        {
+            await action(cancellationToken);
+            return;
+        }
+
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+        // Serialize concurrent startup seeding across replicas with a transaction-scoped advisory lock.
+        await dbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT pg_advisory_xact_lock({lockKey});",
+            cancellationToken);
+        await action(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
     public static IServiceCollection AddServiceOutboxPublisher<TDbContext>(this IServiceCollection services)
         where TDbContext : DbContext, IOutboxDbContext
     {

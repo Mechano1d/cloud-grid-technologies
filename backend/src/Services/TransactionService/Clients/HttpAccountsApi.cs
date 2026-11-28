@@ -4,8 +4,6 @@ using System.Text.Json;
 using OnlineBanking.ServiceChassis.Http;
 using OnlineBanking.Shared.Contracts;
 using OnlineBanking.Shared.Results;
-using Polly.CircuitBreaker;
-using Polly.Timeout;
 
 namespace OnlineBanking.TransactionService.Clients;
 
@@ -13,96 +11,37 @@ public sealed class HttpAccountsApi(HttpClient httpClient) : IAccountsApi
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
-    public async Task<AccountSummaryDto?> GetByIdAsync(Guid accountId, CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            using var response = await httpClient.GetAsync(
-                new Uri($"/internal/accounts/{accountId:D}", UriKind.Relative),
-                cancellationToken);
+    public Task<AccountSummaryDto?> GetByIdAsync(Guid accountId, CancellationToken cancellationToken = default) =>
+        GetJsonAsync<AccountSummaryDto>(
+            $"/internal/accounts/{accountId:D}",
+            "GetById",
+            treatNotFoundAsNull: true,
+            cancellationToken);
 
-            if (response.StatusCode == HttpStatusCode.NotFound)
-            {
-                return null;
-            }
-
-            if (!response.IsSuccessStatusCode)
-            {
-                throw new DownstreamServiceException(
-                    "AccountService",
-                    $"AccountService returned HTTP {(int)response.StatusCode} for GetById.");
-            }
-
-            return await response.Content.ReadFromJsonAsync<AccountSummaryDto>(JsonOptions, cancellationToken);
-        }
-        catch (Exception ex) when (IsTransientDownstreamException(ex, cancellationToken))
-        {
-            throw new DownstreamServiceException("AccountService", "AccountService is unavailable for GetById.", ex);
-        }
-    }
-
-    public async Task<AccountSummaryDto?> GetByIbanAsync(string iban, CancellationToken cancellationToken = default)
+    public Task<AccountSummaryDto?> GetByIbanAsync(string iban, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(iban))
         {
-            return null;
+            return Task.FromResult<AccountSummaryDto?>(null);
         }
 
         var normalized = iban.Trim().ToUpperInvariant();
-        try
-        {
-            using var response = await httpClient.GetAsync(
-                new Uri($"/internal/accounts/by-iban/{Uri.EscapeDataString(normalized)}", UriKind.Relative),
-                cancellationToken);
-
-            if (response.StatusCode == HttpStatusCode.NotFound)
-            {
-                return null;
-            }
-
-            if (!response.IsSuccessStatusCode)
-            {
-                throw new DownstreamServiceException(
-                    "AccountService",
-                    $"AccountService returned HTTP {(int)response.StatusCode} for GetByIban.");
-            }
-
-            return await response.Content.ReadFromJsonAsync<AccountSummaryDto>(JsonOptions, cancellationToken);
-        }
-        catch (Exception ex) when (IsTransientDownstreamException(ex, cancellationToken))
-        {
-            throw new DownstreamServiceException("AccountService", "AccountService is unavailable for GetByIban.", ex);
-        }
+        return GetJsonAsync<AccountSummaryDto>(
+            $"/internal/accounts/by-iban/{Uri.EscapeDataString(normalized)}",
+            "GetByIban",
+            treatNotFoundAsNull: true,
+            cancellationToken);
     }
 
     public async Task<IReadOnlyList<Guid>> GetAccountIdsByClientAsync(
         Guid clientId,
-        CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            using var response = await httpClient.GetAsync(
-                new Uri($"/internal/accounts/by-client/{clientId:D}", UriKind.Relative),
-                cancellationToken);
-
-            if (!response.IsSuccessStatusCode)
-            {
-                throw new DownstreamServiceException(
-                    "AccountService",
-                    $"AccountService returned HTTP {(int)response.StatusCode} for GetAccountIdsByClient.");
-            }
-
-            return await response.Content.ReadFromJsonAsync<IReadOnlyList<Guid>>(JsonOptions, cancellationToken)
-                ?? [];
-        }
-        catch (Exception ex) when (IsTransientDownstreamException(ex, cancellationToken))
-        {
-            throw new DownstreamServiceException(
-                "AccountService",
-                "AccountService is unavailable for GetAccountIdsByClient.",
-                ex);
-        }
-    }
+        CancellationToken cancellationToken = default) =>
+        await GetJsonAsync<IReadOnlyList<Guid>>(
+            $"/internal/accounts/by-client/{clientId:D}",
+            "GetAccountIdsByClient",
+            treatNotFoundAsNull: false,
+            cancellationToken)
+        ?? [];
 
     public async Task<Result<TransferExecutionResult>> ExecuteTransferAsync(
         TransferExecutionRequest request,
@@ -125,7 +64,11 @@ public sealed class HttpAccountsApi(HttpClient httpClient) : IAccountsApi
             }
 
             var status = (int)response.StatusCode;
-            if (status >= 500)
+            if (status >= 500 || response.StatusCode is
+                HttpStatusCode.Unauthorized or
+                HttpStatusCode.Forbidden or
+                HttpStatusCode.RequestTimeout or
+                HttpStatusCode.TooManyRequests)
             {
                 throw new DownstreamServiceException(
                     "AccountService",
@@ -140,7 +83,9 @@ public sealed class HttpAccountsApi(HttpClient httpClient) : IAccountsApi
 
             return Result.Failure<TransferExecutionResult>(domainError);
         }
-        catch (Exception ex) when (IsTransientDownstreamException(ex, cancellationToken))
+        catch (Exception ex) when (
+            ex is not DownstreamServiceException &&
+            DownstreamServiceException.IsTransientFailure(ex, cancellationToken))
         {
             throw new DownstreamServiceException(
                 "AccountService",
@@ -149,40 +94,49 @@ public sealed class HttpAccountsApi(HttpClient httpClient) : IAccountsApi
         }
     }
 
-    public async Task<TransferExecutionResult?> GetExecutedTransferAsync(
+    public Task<TransferExecutionResult?> GetExecutedTransferAsync(
         Guid transactionId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        GetJsonAsync<TransferExecutionResult>(
+            $"/internal/accounts/transfers/{transactionId:D}",
+            "reconciliation",
+            treatNotFoundAsNull: true,
+            cancellationToken);
+
+    private async Task<T?> GetJsonAsync<T>(
+        string relativePath,
+        string operationName,
+        bool treatNotFoundAsNull,
+        CancellationToken cancellationToken)
     {
         try
         {
             using var response = await httpClient.GetAsync(
-                new Uri($"/internal/accounts/transfers/{transactionId:D}", UriKind.Relative),
+                new Uri(relativePath, UriKind.Relative),
                 cancellationToken);
 
-            if (response.StatusCode == HttpStatusCode.NotFound)
+            if (treatNotFoundAsNull && response.StatusCode == HttpStatusCode.NotFound)
             {
-                return null;
+                return default;
             }
 
             if (!response.IsSuccessStatusCode)
             {
                 throw new DownstreamServiceException(
                     "AccountService",
-                    $"AccountService returned HTTP {(int)response.StatusCode} during transfer reconciliation.");
+                    $"AccountService returned HTTP {(int)response.StatusCode} for {operationName}.");
             }
 
-            return await response.Content.ReadFromJsonAsync<TransferExecutionResult>(JsonOptions, cancellationToken);
+            return await response.Content.ReadFromJsonAsync<T>(JsonOptions, cancellationToken);
         }
-        catch (Exception ex) when (IsTransientDownstreamException(ex, cancellationToken))
+        catch (Exception ex) when (
+            ex is not DownstreamServiceException &&
+            DownstreamServiceException.IsTransientFailure(ex, cancellationToken))
         {
             throw new DownstreamServiceException(
                 "AccountService",
-                "AccountService is unavailable during transfer reconciliation.",
+                $"AccountService is unavailable for {operationName}.",
                 ex);
         }
     }
-
-    private static bool IsTransientDownstreamException(Exception ex, CancellationToken callerCancellationToken) =>
-        ex is HttpRequestException or TimeoutRejectedException or BrokenCircuitException ||
-        (ex is TaskCanceledException && !callerCancellationToken.IsCancellationRequested);
 }

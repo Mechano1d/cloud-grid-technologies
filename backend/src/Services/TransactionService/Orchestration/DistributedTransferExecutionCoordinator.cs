@@ -20,6 +20,8 @@ public sealed partial class DistributedTransferExecutionCoordinator(
     IDateTimeProvider dateTimeProvider,
     ILogger<DistributedTransferExecutionCoordinator> logger) : ITransferExecutionCoordinator
 {
+    public bool SupportsConcurrentReads => true;
+
     public async Task<Result> ExecuteAsync(
         Transaction transaction,
         Guid clientId,
@@ -48,7 +50,6 @@ public sealed partial class DistributedTransferExecutionCoordinator(
         {
             return await ReconcileAfterAmbiguousFailureAsync(
                 transaction,
-                clientId,
                 fromAccountId,
                 toAccountId,
                 ex);
@@ -75,9 +76,63 @@ public sealed partial class DistributedTransferExecutionCoordinator(
         return Result.Success();
     }
 
+    public async Task<bool> TryReconcilePendingAsync(
+        Transaction pendingTransaction,
+        CancellationToken cancellationToken = default)
+    {
+        if (pendingTransaction.Status != TransactionStatus.Pending)
+        {
+            return false;
+        }
+
+        TransferExecutionResult? reconciled;
+        try
+        {
+            reconciled = await accountsApi.GetExecutedTransferAsync(pendingTransaction.Id, cancellationToken);
+        }
+        catch (Exception ex) when (DownstreamServiceException.IsTransientFailure(ex, cancellationToken))
+        {
+            LogReconciliationFailed(
+                logger,
+                ex,
+                pendingTransaction.Id,
+                pendingTransaction.FromAccountId,
+                pendingTransaction.ToAccountId);
+            return false;
+        }
+
+        if (reconciled is null)
+        {
+            return false;
+        }
+
+        await using var tx = await unitOfWork.BeginTransactionAsync(cancellationToken);
+        var locked = await transactionRepository.GetByIdForUpdateAsync(pendingTransaction.Id, cancellationToken);
+        if (locked is null || locked.Status != TransactionStatus.Pending)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            if (locked is { Status: TransactionStatus.Completed })
+            {
+                pendingTransaction.MarkCompleted(locked.CompletedAtUtc ?? dateTimeProvider.UtcNow);
+                return true;
+            }
+
+            return false;
+        }
+
+        await CompleteTransactionCoreAsync(locked, reconciled, tx, cancellationToken);
+        pendingTransaction.MarkCompleted(locked.CompletedAtUtc ?? dateTimeProvider.UtcNow);
+        LogTransferReconciledCompleted(
+            logger,
+            initialException: null,
+            locked.Id,
+            locked.FromAccountId,
+            locked.ToAccountId);
+        return true;
+    }
+
     private async Task<Result> ReconcileAfterAmbiguousFailureAsync(
         Transaction transaction,
-        Guid clientId,
         Guid fromAccountId,
         Guid toAccountId,
         Exception initialException)
@@ -90,11 +145,9 @@ public sealed partial class DistributedTransferExecutionCoordinator(
         catch (Exception reconcileException) when (IsAmbiguousExecutionException(reconcileException))
         {
             LogReconciliationFailed(logger, reconcileException, transaction.Id, fromAccountId, toAccountId);
-            var indeterminateError = DomainError.Unavailable(
+            return Result.Failure(DomainError.Unavailable(
                 "Transactions.ExecutionIndeterminate",
-                "Transfer outcome could not be confirmed because AccountService is unavailable.");
-            await PersistFailedTransferAsync(transaction, clientId, indeterminateError);
-            return Result.Failure(indeterminateError);
+                "Transfer outcome could not be confirmed yet and remains pending reconciliation."));
         }
 
         if (reconciled is not null)
@@ -104,20 +157,28 @@ public sealed partial class DistributedTransferExecutionCoordinator(
             return Result.Success();
         }
 
-        LogDownstreamUnavailableConfirmedNotExecuted(logger, initialException, transaction.Id, fromAccountId, toAccountId);
-        var unavailableError = DomainError.Unavailable(
-            "Transactions.AccountServiceUnavailable",
-            "AccountService is temporarily unavailable and did not process the transfer.");
-        await PersistFailedTransferAsync(transaction, clientId, unavailableError);
-        return Result.Failure(unavailableError);
+        // Keep the transaction Pending because AccountService may still be committing after the caller timeout.
+        LogTransferPendingReconciliation(logger, initialException, transaction.Id, fromAccountId, toAccountId);
+        return Result.Failure(DomainError.Unavailable(
+            "Transactions.ExecutionIndeterminate",
+            "Transfer execution timed out or could not be confirmed yet and remains pending reconciliation."));
     }
 
     private async Task PersistCompletedTransferAsync(
         Transaction transaction,
         TransferExecutionResult executed)
     {
-        var completedAt = dateTimeProvider.UtcNow;
         await using var tx = await unitOfWork.BeginTransactionAsync(CancellationToken.None);
+        await CompleteTransactionCoreAsync(transaction, executed, tx, CancellationToken.None);
+    }
+
+    private async Task CompleteTransactionCoreAsync(
+        Transaction transaction,
+        TransferExecutionResult executed,
+        ITransactionScope tx,
+        CancellationToken cancellationToken)
+    {
+        var completedAt = dateTimeProvider.UtcNow;
         transaction.MarkCompleted(completedAt);
         await outbox.EnqueueAsync(
             new PaymentCompletedEvent(
@@ -134,10 +195,10 @@ public sealed partial class DistributedTransferExecutionCoordinator(
                 executed.FeeAmount,
                 executed.Currency,
                 transaction.Description),
-            CancellationToken.None);
+            cancellationToken);
 
-        await transactionRepository.SaveChangesAsync(CancellationToken.None);
-        await tx.CommitAsync(CancellationToken.None);
+        await transactionRepository.SaveChangesAsync(cancellationToken);
+        await tx.CommitAsync(cancellationToken);
     }
 
     private async Task PersistFailedTransferAsync(
@@ -215,7 +276,7 @@ public sealed partial class DistributedTransferExecutionCoordinator(
         Message = "Distributed transfer {TransactionId} from {FromAccountId} to {ToAccountId} recovered via AccountService reconciliation")]
     private static partial void LogTransferReconciledCompleted(
         ILogger logger,
-        Exception initialException,
+        Exception? initialException,
         Guid transactionId,
         Guid fromAccountId,
         Guid toAccountId);
@@ -223,8 +284,8 @@ public sealed partial class DistributedTransferExecutionCoordinator(
     [LoggerMessage(
         EventId = 4105,
         Level = LogLevel.Warning,
-        Message = "Distributed transfer {TransactionId} from {FromAccountId} to {ToAccountId} confirmed not executed after AccountService unavailability")]
-    private static partial void LogDownstreamUnavailableConfirmedNotExecuted(
+        Message = "Distributed transfer {TransactionId} from {FromAccountId} to {ToAccountId} could not be confirmed immediately and stays pending reconciliation")]
+    private static partial void LogTransferPendingReconciliation(
         ILogger logger,
         Exception initialException,
         Guid transactionId,

@@ -34,20 +34,32 @@ builder.Services.AddInternalServiceClient<IAccountsApi, HttpAccountsApi>(
     builder.Configuration,
     "AccountService",
     allowUnsafeMethodRetries: true);
+builder.Services.Configure<PendingTransferReconciliationOptions>(
+    builder.Configuration.GetSection(PendingTransferReconciliationOptions.SectionName));
 builder.Services.AddScoped<ITransferExecutionCoordinator, DistributedTransferExecutionCoordinator>();
+builder.Services.AddScoped<PendingTransferReconciliationProcessor>();
+builder.Services.AddHostedService<PendingTransferReconciliationService>();
 builder.Services.AddTransactionsModule();
 
 var app = builder.Build();
 
 var applyMigrations = app.Configuration.GetValue<bool>("Database:ApplyMigrationsOnStartup");
-if (applyMigrations)
+var seedReferenceData = app.Configuration.GetValue("Database:SeedReferenceDataOnStartup", true);
+if (applyMigrations || seedReferenceData)
 {
     await using var scope = app.Services.CreateAsyncScope();
     var dbContext = scope.ServiceProvider.GetRequiredService<TransactionsDbContext>();
     var dateTimeProvider = scope.ServiceProvider.GetRequiredService<IDateTimeProvider>();
 
-    await dbContext.Database.MigrateAsync();
-    await TransactionReferenceDataSeeder.SeedAsync(dbContext, dateTimeProvider);
+    if (applyMigrations)
+    {
+        await dbContext.Database.MigrateAsync();
+    }
+
+    if (seedReferenceData)
+    {
+        await TransactionReferenceDataSeeder.SeedAsync(dbContext, dateTimeProvider);
+    }
 }
 
 app.UseServiceWebDefaults();
