@@ -10,6 +10,7 @@ public static class AccountsModule
     public static IServiceCollection AddAccountsModule(this IServiceCollection services)
     {
         services.AddScoped<AccountsService>();
+        services.AddScoped<AccountHoldsService>();
         services.AddScoped<IAccountsApi, AccountsApiAdapter>();
         return services;
     }
