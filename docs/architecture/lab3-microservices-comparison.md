@@ -38,8 +38,8 @@ flowchart TB
 ### Key Distributed Design Guarantees
 1. **Strict Database-per-Service:** Each microservice owns a dedicated PostgreSQL 17 instance (`postgres-clients`, `postgres-accounts`, `postgres-transactions`, `postgres-notifications`) with independent EF Core migration histories and zero cross-service foreign keys.
 2. **Exclusive Balance Ownership & Idempotent Transfers:** Only `AccountService` modifies balances via `SELECT ... FROM accounts.accounts WHERE id IN (...) ORDER BY id FOR UPDATE`. Duplicate retries on `POST /internal/accounts/transfer` are deduplicated inside the same database transaction via `accounts.processed_transfers` keyed by `transaction_id`.
-3. **Closed Local DB Transaction During HTTP Calls:** `TransactionService` (`DistributedTransferExecutionCoordinator`) persists `Pending`, closes the DB transaction before calling `AccountService` over HTTP (preventing Npgsql pool starvation under load), and runs `GET /internal/accounts/transfers/{transactionId}` reconciliation on ambiguous timeouts before committing `Completed` or `Failed` (`ErrorType.Unavailable` -> `503`).
-4. **Resilience & Security (`OnlineBanking.ServiceChassis`):** Typed internal clients use `Microsoft.Extensions.Http.Resilience` (3s attempt timeout, 10s total timeout, 2 exponential retries with jitter, circuit breaker), `X-Correlation-Id` propagation, `X-Internal-Api-Key` fixed-time verification on `/internal/*`, and Gateway blocking (`location ^~ /internal { return 403; }`).
+3. **Closed Local DB Transaction During HTTP Calls:** `TransactionService` (`DistributedTransferExecutionCoordinator`) persists `Pending`, closes the DB transaction before calling `AccountService` over HTTP (preventing Npgsql pool starvation under load), and runs `GET /internal/accounts/transfers/{transactionId}` reconciliation on ambiguous timeouts — committing `Completed` if confirmed, or keeping `Pending` (`ErrorType.Unavailable` -> `503`) for background `PendingTransferReconciliationService` / idempotent retry recovery without falsely emitting `PaymentFailedEvent`.
+4. **Resilience & Security (`OnlineBanking.ServiceChassis`):** Typed internal clients use `Microsoft.Extensions.Http.Resilience` (3s attempt timeout, 10s total timeout, 2 exponential retries with jitter, circuit breaker), `X-Correlation-Id` propagation, `X-Internal-Api-Key` fixed-time verification on `/internal/*`, and case-insensitive Gateway blocking (`location ~* ^/internal(/|$) { return 403; }`).
 
 ---
 
@@ -78,7 +78,7 @@ docker compose -f docker-compose.microservices.yml up --build --scale transactio
 
 ### Smoke-Test Gateway, `/internal/*` Protection & Service Health
 ```bash
-# Public Gateway health and per-service health probes
+# Public Gateway health (`GET /health` probes client-service; query all four `/health/{service}` endpoints for full-stack readiness)
 curl -fsS http://localhost:8080/health
 curl -fsS http://localhost:8080/health/clients
 curl -fsS http://localhost:8080/health/accounts
