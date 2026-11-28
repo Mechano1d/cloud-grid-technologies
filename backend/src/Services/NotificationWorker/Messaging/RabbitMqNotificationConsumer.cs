@@ -5,6 +5,7 @@ using OnlineBanking.Infrastructure.Messaging;
 using OnlineBanking.NotificationWorker.Services;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
+using RabbitMQ.Client.Exceptions;
 
 namespace OnlineBanking.NotificationWorker.Messaging;
 
@@ -13,6 +14,10 @@ public sealed partial class RabbitMqNotificationConsumer(
     IOptions<RabbitMqOptions> rabbitMqOptions,
     ILogger<RabbitMqNotificationConsumer> logger) : BackgroundService
 {
+    private volatile bool _isConnected;
+
+    public bool IsConnected => _isConnected;
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var cfg = rabbitMqOptions.Value;
@@ -37,6 +42,7 @@ public sealed partial class RabbitMqNotificationConsumer(
             }
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
+                _isConnected = false;
                 LogConsumerSessionFailed(logger, ex, backoffSeconds);
                 try
                 {
@@ -50,6 +56,8 @@ public sealed partial class RabbitMqNotificationConsumer(
                 backoffSeconds = Math.Min(30, backoffSeconds * 2);
             }
         }
+
+        _isConnected = false;
     }
 
     private async Task RunConsumerSessionAsync(RabbitMqOptions cfg, CancellationToken stoppingToken)
@@ -68,6 +76,42 @@ public sealed partial class RabbitMqNotificationConsumer(
         await using var connection = await factory.CreateConnectionAsync(stoppingToken);
         await using var channel = await connection.CreateChannelAsync(cancellationToken: stoppingToken);
 
+        var disconnectSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        connection.ConnectionShutdownAsync += (_, _) =>
+        {
+            _isConnected = false;
+            disconnectSignal.TrySetResult();
+            return Task.CompletedTask;
+        };
+        channel.ChannelShutdownAsync += (_, _) =>
+        {
+            _isConnected = false;
+            disconnectSignal.TrySetResult();
+            return Task.CompletedTask;
+        };
+
+        try
+        {
+            await DeclareTopologyAsync(channel, cfg, stoppingToken);
+
+            var consumer = new AsyncEventingBasicConsumer(channel);
+            consumer.ReceivedAsync += (_, ea) => HandleDeliveryAsync(channel, ea, stoppingToken);
+
+            await channel.BasicConsumeAsync(cfg.NotificationsQueueName, autoAck: false, consumer: consumer, cancellationToken: stoppingToken);
+            _isConnected = true;
+            LogConsumerStarted(logger, cfg.NotificationsQueueName, cfg.ExchangeName);
+
+            using var cancellationRegistration = stoppingToken.Register(() => disconnectSignal.TrySetResult());
+            await disconnectSignal.Task;
+        }
+        finally
+        {
+            _isConnected = false;
+        }
+    }
+
+    private static async Task DeclareTopologyAsync(IChannel channel, RabbitMqOptions cfg, CancellationToken stoppingToken)
+    {
         await channel.ExchangeDeclareAsync(cfg.DeadLetterExchangeName, ExchangeType.Topic, durable: true, autoDelete: false, arguments: null, cancellationToken: stoppingToken);
         await channel.QueueDeclareAsync(cfg.DeadLetterQueueName, durable: true, exclusive: false, autoDelete: false, arguments: null, cancellationToken: stoppingToken);
         await channel.QueueBindAsync(cfg.DeadLetterQueueName, cfg.DeadLetterExchangeName, cfg.DeadLetterQueueName, arguments: null, cancellationToken: stoppingToken);
@@ -86,44 +130,87 @@ public sealed partial class RabbitMqNotificationConsumer(
         await channel.QueueBindAsync(cfg.NotificationsQueueName, cfg.ExchangeName, "account.#", arguments: null, cancellationToken: stoppingToken);
 
         await channel.BasicQosAsync(0, 10, false, stoppingToken);
+    }
 
-        var consumer = new AsyncEventingBasicConsumer(channel);
-        consumer.ReceivedAsync += async (_, ea) =>
+    private async Task HandleDeliveryAsync(IChannel channel, BasicDeliverEventArgs ea, CancellationToken stoppingToken)
+    {
+        var correlationId = ea.BasicProperties.CorrelationId;
+        using var correlationScope = !string.IsNullOrWhiteSpace(correlationId)
+            ? logger.BeginScope(new Dictionary<string, object> { ["CorrelationId"] = correlationId })
+            : null;
+
+        var payload = Encoding.UTF8.GetString(ea.Body.Span);
+        try
         {
-            var payload = Encoding.UTF8.GetString(ea.Body.Span);
-            try
-            {
-                await using var scope = scopeFactory.CreateAsyncScope();
-                var processor = scope.ServiceProvider.GetRequiredService<NotificationEventProcessor>();
-                await processor.ProcessMessageAsync(
-                    ea.BasicProperties.Type,
-                    ea.RoutingKey,
-                    payload,
-                    ea.BasicProperties.CorrelationId,
-                    stoppingToken);
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var processor = scope.ServiceProvider.GetRequiredService<NotificationEventProcessor>();
+            await processor.ProcessMessageAsync(
+                ea.BasicProperties.Type,
+                ea.RoutingKey,
+                payload,
+                correlationId,
+                stoppingToken);
 
-                await channel.BasicAckAsync(ea.DeliveryTag, multiple: false, stoppingToken);
-            }
-            catch (JsonException ex)
+            await TryAckAsync(channel, ea.DeliveryTag, stoppingToken);
+        }
+        catch (JsonException ex)
+        {
+            LogMalformedMessage(logger, ex, ea.RoutingKey);
+            await TryNackAsync(channel, ea.DeliveryTag, requeue: false, stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+        {
+            var requeue = !ea.Redelivered;
+            LogMessageProcessingError(logger, ex, ea.RoutingKey, requeue);
+            if (requeue)
             {
-                LogMalformedMessage(logger, ex, ea.RoutingKey);
-                await channel.BasicNackAsync(ea.DeliveryTag, multiple: false, requeue: false, stoppingToken);
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    return;
+                }
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-            }
-            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
-            {
-                var requeue = !ea.Redelivered;
-                LogMessageProcessingError(logger, ex, ea.RoutingKey, requeue);
-                await channel.BasicNackAsync(ea.DeliveryTag, multiple: false, requeue: requeue, stoppingToken);
-            }
-        };
 
-        await channel.BasicConsumeAsync(cfg.NotificationsQueueName, autoAck: false, consumer: consumer, cancellationToken: stoppingToken);
-        LogConsumerStarted(logger, cfg.NotificationsQueueName, cfg.ExchangeName);
+            await TryNackAsync(channel, ea.DeliveryTag, requeue, stoppingToken);
+        }
+    }
 
-        await Task.Delay(Timeout.InfiniteTimeSpan, stoppingToken);
+    private static async Task TryAckAsync(IChannel channel, ulong deliveryTag, CancellationToken stoppingToken)
+    {
+        if (!channel.IsOpen)
+        {
+            return;
+        }
+
+        try
+        {
+            await channel.BasicAckAsync(deliveryTag, multiple: false, stoppingToken);
+        }
+        catch (AlreadyClosedException)
+        {
+        }
+    }
+
+    private static async Task TryNackAsync(IChannel channel, ulong deliveryTag, bool requeue, CancellationToken stoppingToken)
+    {
+        if (!channel.IsOpen)
+        {
+            return;
+        }
+
+        try
+        {
+            await channel.BasicNackAsync(deliveryTag, multiple: false, requeue: requeue, stoppingToken);
+        }
+        catch (AlreadyClosedException)
+        {
+        }
     }
 
     [LoggerMessage(EventId = 5101, Level = LogLevel.Information, Message = "Notification consumer is idle because RabbitMq:Enabled is false")]

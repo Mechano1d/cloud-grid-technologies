@@ -1,5 +1,6 @@
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.OpenApi;
 using OnlineBanking.Api.Messaging;
@@ -45,7 +46,26 @@ builder.Services.AddClientsModule();
 builder.Services.AddAccountsModule();
 builder.Services.AddTransactionsModule();
 builder.Services.AddNotificationsModule();
+builder.Services.AddScoped<OutboxBatchProcessor>();
 builder.Services.AddHostedService<OutboxPublisherBackgroundService>();
+
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.KnownIPNetworks.Clear();
+    options.KnownProxies.Clear();
+});
+
+if (builder.Environment.IsProduction() && builder.Configuration.GetValue<bool>("RabbitMq:Enabled"))
+{
+    var rabbitUser = builder.Configuration["RabbitMq:UserName"];
+    var rabbitPass = builder.Configuration["RabbitMq:Password"];
+    if (string.Equals(rabbitUser, "guest", StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(rabbitPass, "guest", StringComparison.Ordinal))
+    {
+        throw new InvalidOperationException("Default RabbitMQ guest credentials cannot be used in Production.");
+    }
+}
 
 builder.Services
     .AddControllers()
@@ -154,9 +174,10 @@ if (applyMigrations || hasAdminBootstrap || seedDevData)
     }
 }
 
+app.UseForwardedHeaders();
+app.UseMiddleware<CorrelationIdMiddleware>();
 app.UseExceptionHandler();
 app.UseStatusCodePages();
-app.UseMiddleware<CorrelationIdMiddleware>();
 
 if (app.Environment.IsDevelopment())
 {

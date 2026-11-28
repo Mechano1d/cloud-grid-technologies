@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using OnlineBanking.Infrastructure.Messaging;
 using OnlineBanking.NotificationWorker.Data;
 using OnlineBanking.NotificationWorker.Messaging;
@@ -29,6 +30,17 @@ if (args.Contains("--healthcheck", StringComparer.OrdinalIgnoreCase))
 
 var builder = WebApplication.CreateBuilder(args);
 
+if (builder.Environment.IsProduction() && builder.Configuration.GetValue<bool>("RabbitMq:Enabled"))
+{
+    var rabbitUser = builder.Configuration["RabbitMq:UserName"];
+    var rabbitPass = builder.Configuration["RabbitMq:Password"];
+    if (string.Equals(rabbitUser, "guest", StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(rabbitPass, "guest", StringComparison.Ordinal))
+    {
+        throw new InvalidOperationException("Default RabbitMQ guest credentials cannot be used in Production.");
+    }
+}
+
 var connectionString = builder.Configuration.GetConnectionString("Default")
     ?? throw new InvalidOperationException("Connection string 'ConnectionStrings:Default' is not configured.");
 
@@ -37,19 +49,45 @@ builder.Services.Configure<RabbitMqOptions>(builder.Configuration.GetSection(Rab
 builder.Services.AddSingleton<IRabbitMqHealthChecker, RabbitMqHealthChecker>();
 builder.Services.AddDbContext<NotificationsWorkerDbContext>(options => options.UseNpgsql(connectionString));
 builder.Services.AddScoped<NotificationEventProcessor>();
-builder.Services.AddHostedService<RabbitMqNotificationConsumer>();
+builder.Services.AddSingleton<RabbitMqNotificationConsumer>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<RabbitMqNotificationConsumer>());
 
 var app = builder.Build();
 
 app.MapGet("/health", async (
     NotificationsWorkerDbContext dbContext,
     IRabbitMqHealthChecker rabbitMqHealthChecker,
+    RabbitMqNotificationConsumer consumer,
+    IOptions<RabbitMqOptions> rabbitMqOptions,
     IDateTimeProvider dateTimeProvider,
     CancellationToken cancellationToken) =>
 {
-    var dbHealthy = await dbContext.Database.CanConnectAsync(cancellationToken);
-    var rabbitResult = await rabbitMqHealthChecker.CheckAsync(cancellationToken);
-    var overallHealthy = dbHealthy && rabbitResult.IsHealthy;
+    async Task<bool> CheckDatabaseAsync()
+    {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(2));
+        try
+        {
+            return await dbContext.Database.CanConnectAsync(timeoutCts.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+
+    var dbTask = CheckDatabaseAsync();
+    var rabbitTask = rabbitMqHealthChecker.CheckAsync(cancellationToken);
+    await Task.WhenAll(dbTask, rabbitTask);
+
+    var dbHealthy = dbTask.Result;
+    var rabbitResult = rabbitTask.Result;
+    var rabbitEnabled = rabbitMqOptions.Value.Enabled;
+    var consumerHealthy = !rabbitEnabled || consumer.IsConnected;
+    var overallHealthy = dbHealthy && rabbitResult.IsHealthy && consumerHealthy;
+    var rabbitStatus = !rabbitEnabled
+        ? rabbitResult.Status
+        : (rabbitResult.IsHealthy && consumerHealthy ? "Healthy" : "Unhealthy");
 
     var payload = new
     {
@@ -59,7 +97,7 @@ app.MapGet("/health", async (
         checks = new
         {
             database = dbHealthy ? "Healthy" : "Unhealthy",
-            rabbitmq = rabbitResult.Status
+            rabbitmq = rabbitStatus
         }
     };
 

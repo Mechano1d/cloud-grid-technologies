@@ -27,37 +27,37 @@ public sealed partial class NotificationEventProcessor(
 
         switch (effectiveType)
         {
-            case "ClientRegistered":
+            case EventTypes.ClientRegistered:
             case EventRoutingKeys.ClientRegistered:
                 await HandleClientRegisteredAsync(Deserialize<ClientRegisteredEvent>(payloadJson), correlationId, cancellationToken);
                 break;
 
-            case "ClientStatusChanged":
+            case EventTypes.ClientStatusChanged:
             case EventRoutingKeys.ClientStatusChanged:
                 await HandleClientStatusChangedAsync(Deserialize<ClientStatusChangedEvent>(payloadJson), correlationId, cancellationToken);
                 break;
 
-            case "ClientKycReviewed":
+            case EventTypes.ClientKycReviewed:
             case EventRoutingKeys.ClientKycReviewed:
                 await HandleClientKycReviewedAsync(Deserialize<ClientKycReviewedEvent>(payloadJson), correlationId, cancellationToken);
                 break;
 
-            case "AccountStatusChanged":
+            case EventTypes.AccountStatusChanged:
             case EventRoutingKeys.AccountStatusChanged:
                 await HandleAccountStatusChangedAsync(Deserialize<AccountStatusChangedEvent>(payloadJson), correlationId, cancellationToken);
                 break;
 
-            case "AccountHoldChanged":
+            case EventTypes.AccountHoldChanged:
             case EventRoutingKeys.AccountHoldChanged:
                 await HandleAccountHoldChangedAsync(Deserialize<AccountHoldChangedEvent>(payloadJson), correlationId, cancellationToken);
                 break;
 
-            case "PaymentCompleted":
+            case EventTypes.PaymentCompleted:
             case EventRoutingKeys.PaymentCompleted:
                 await HandlePaymentCompletedAsync(Deserialize<PaymentCompletedEvent>(payloadJson), correlationId, cancellationToken);
                 break;
 
-            case "PaymentFailed":
+            case EventTypes.PaymentFailed:
             case EventRoutingKeys.PaymentFailed:
                 await HandlePaymentFailedAsync(Deserialize<PaymentFailedEvent>(payloadJson), correlationId, cancellationToken);
                 break;
@@ -73,27 +73,36 @@ public sealed partial class NotificationEventProcessor(
         string? correlationId,
         CancellationToken cancellationToken)
     {
-        var now = dateTimeProvider.UtcNow;
         var isActive = string.Equals(evt.Status, "Active", StringComparison.OrdinalIgnoreCase);
         var pref = await dbContext.ClientNotificationPreferences
             .FirstOrDefaultAsync(p => p.ClientId == evt.ClientId, cancellationToken);
 
         if (pref is null)
         {
-            pref = ClientNotificationPreference.CreateDefault(evt.ClientId, evt.Email, evt.Phone, isActive, now);
+            pref = ClientNotificationPreference.CreateDefault(evt.ClientId, evt.Email, evt.Phone, isActive, evt.OccurredAtUtc);
             await dbContext.ClientNotificationPreferences.AddAsync(pref, cancellationToken);
-        }
-        else
-        {
-            pref.UpdateContactProjection(evt.Email, evt.Phone, isActive, now);
+            if (!await SavePreferenceUpsertSafeAsync(cancellationToken))
+            {
+                pref = await dbContext.ClientNotificationPreferences
+                    .FirstOrDefaultAsync(p => p.ClientId == evt.ClientId, cancellationToken);
+            }
         }
 
-        await SavePreferenceUpsertSafeAsync(cancellationToken);
+        if (pref is not null)
+        {
+            var isNewer = evt.OccurredAtUtc >= pref.UpdatedAtUtc;
+            pref.UpdateContactProjection(
+                isNewer || string.IsNullOrWhiteSpace(pref.Email) ? evt.Email : null,
+                isNewer || string.IsNullOrWhiteSpace(pref.Phone) ? evt.Phone : null,
+                isNewer ? isActive : pref.IsClientActive,
+                isNewer ? evt.OccurredAtUtc : pref.UpdatedAtUtc);
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
 
         await DispatchNotificationsAsync(
             evt.EventId,
             evt.ClientId,
-            "ClientRegistered",
+            EventTypes.ClientRegistered,
             new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 ["fullName"] = evt.FullName,
@@ -110,16 +119,18 @@ public sealed partial class NotificationEventProcessor(
         string? correlationId,
         CancellationToken cancellationToken)
     {
-        var now = dateTimeProvider.UtcNow;
         var isActive = string.Equals(evt.NewStatus, "Active", StringComparison.OrdinalIgnoreCase);
-        var pref = await EnsurePreferenceAsync(evt.ClientId, isActive, now, cancellationToken);
-        pref.UpdateStatusProjection(isActive, now);
-        await dbContext.SaveChangesAsync(cancellationToken);
+        var pref = await EnsurePreferenceAsync(evt.ClientId, isActive, evt.OccurredAtUtc, cancellationToken);
+        if (evt.OccurredAtUtc >= pref.UpdatedAtUtc)
+        {
+            pref.UpdateStatusProjection(isActive, evt.OccurredAtUtc);
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
 
         await DispatchNotificationsAsync(
             evt.EventId,
             evt.ClientId,
-            "ClientStatusChanged",
+            EventTypes.ClientStatusChanged,
             new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 ["previousStatus"] = evt.PreviousStatus,
@@ -138,7 +149,7 @@ public sealed partial class NotificationEventProcessor(
         DispatchNotificationsAsync(
             evt.EventId,
             evt.ClientId,
-            "ClientKycReviewed",
+            EventTypes.ClientKycReviewed,
             new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 ["kycStatus"] = evt.KycStatus,
@@ -155,7 +166,7 @@ public sealed partial class NotificationEventProcessor(
         DispatchNotificationsAsync(
             evt.EventId,
             evt.ClientId,
-            "AccountStatusChanged",
+            EventTypes.AccountStatusChanged,
             new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 ["iban"] = evt.Iban,
@@ -174,7 +185,7 @@ public sealed partial class NotificationEventProcessor(
         DispatchNotificationsAsync(
             evt.EventId,
             evt.ClientId,
-            "AccountHoldChanged",
+            EventTypes.AccountHoldChanged,
             new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 ["accountId"] = evt.AccountId.ToString("D"),
@@ -205,7 +216,7 @@ public sealed partial class NotificationEventProcessor(
         await DispatchNotificationsAsync(
             evt.EventId,
             evt.FromClientId,
-            "PaymentCompleted",
+            EventTypes.PaymentCompleted,
             tokens,
             evt.Amount,
             correlationId,
@@ -216,7 +227,7 @@ public sealed partial class NotificationEventProcessor(
             await DispatchNotificationsAsync(
                 evt.EventId,
                 evt.ToClientId,
-                "PaymentReceived",
+                EventTypes.PaymentReceived,
                 tokens,
                 evt.Amount,
                 correlationId,
@@ -231,7 +242,7 @@ public sealed partial class NotificationEventProcessor(
         DispatchNotificationsAsync(
             evt.EventId,
             evt.FromClientId,
-            "PaymentFailed",
+            EventTypes.PaymentFailed,
             new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 ["transactionId"] = evt.TransactionId.ToString("D"),
@@ -267,79 +278,135 @@ public sealed partial class NotificationEventProcessor(
         var now = dateTimeProvider.UtcNow;
         var preference = await EnsurePreferenceAsync(clientId, true, now, cancellationToken);
 
+        var loggedChannels = (await dbContext.NotificationLogs
+            .AsNoTracking()
+            .Where(l => l.EventId == eventId && l.ClientId == clientId)
+            .Select(l => l.Channel)
+            .ToListAsync(cancellationToken))
+            .ToHashSet();
+
+        var pendingLogs = new List<NotificationLog>(templates.Count);
         foreach (var template in templates)
         {
-            var alreadyLogged = await dbContext.NotificationLogs.AnyAsync(
-                l => l.EventId == eventId && l.ClientId == clientId && l.Channel == template.Channel,
-                cancellationToken);
-
-            if (alreadyLogged)
+            if (loggedChannels.Contains(template.Channel))
             {
                 LogIdempotentSkip(logger, eventId, clientId, template.Channel);
                 continue;
             }
 
-            var subject = TemplateRenderer.Render(template.SubjectTemplate, tokens);
-            var body = TemplateRenderer.Render(template.BodyTemplate, tokens);
+            pendingLogs.Add(BuildLogEntry(
+                eventId,
+                clientId,
+                templateEventType,
+                template,
+                preference,
+                tokens,
+                amount,
+                correlationId,
+                now));
+        }
 
-            NotificationLog logEntry;
-            if (!preference.IsChannelEnabled(template.Channel))
+        if (pendingLogs.Count == 0)
+        {
+            return;
+        }
+
+        await PersistLogsIdempotentlyAsync(pendingLogs, eventId, clientId, cancellationToken);
+    }
+
+    private NotificationLog BuildLogEntry(
+        Guid eventId,
+        Guid clientId,
+        string templateEventType,
+        NotificationTemplate template,
+        ClientNotificationPreference preference,
+        IReadOnlyDictionary<string, string> tokens,
+        decimal? amount,
+        string? correlationId,
+        DateTimeOffset now)
+    {
+        var subject = TemplateRenderer.Render(template.SubjectTemplate, tokens);
+        var body = TemplateRenderer.Render(template.BodyTemplate, tokens);
+
+        if (!preference.IsChannelEnabled(template.Channel))
+        {
+            return NotificationLog.CreateSkipped(
+                eventId,
+                clientId,
+                templateEventType,
+                template.Channel,
+                template.Id,
+                subject,
+                body,
+                "Channel disabled by client preference.",
+                now);
+        }
+
+        if (amount.HasValue && amount.Value < preference.MinAmountThreshold)
+        {
+            return NotificationLog.CreateSkipped(
+                eventId,
+                clientId,
+                templateEventType,
+                template.Channel,
+                template.Id,
+                subject,
+                body,
+                "Amount below client notification threshold.",
+                now);
+        }
+
+        LogNotificationDispatched(
+            logger,
+            template.Channel,
+            clientId,
+            templateEventType,
+            eventId,
+            correlationId ?? string.Empty);
+
+        return NotificationLog.CreateSent(
+            eventId,
+            clientId,
+            templateEventType,
+            template.Channel,
+            template.Id,
+            subject,
+            body,
+            now);
+    }
+
+    private async Task PersistLogsIdempotentlyAsync(
+        IReadOnlyList<NotificationLog> pendingLogs,
+        Guid eventId,
+        Guid clientId,
+        CancellationToken cancellationToken)
+    {
+        await dbContext.NotificationLogs.AddRangeAsync(pendingLogs, cancellationToken);
+
+        try
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+            return;
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            foreach (var entry in pendingLogs)
             {
-                logEntry = NotificationLog.CreateSkipped(
-                    eventId,
-                    clientId,
-                    templateEventType,
-                    template.Channel,
-                    template.Id,
-                    subject,
-                    body,
-                    "Channel disabled by client preference.",
-                    now);
+                dbContext.Entry(entry).State = EntityState.Detached;
             }
-            else if (amount.HasValue && amount.Value < preference.MinAmountThreshold)
-            {
-                logEntry = NotificationLog.CreateSkipped(
-                    eventId,
-                    clientId,
-                    templateEventType,
-                    template.Channel,
-                    template.Id,
-                    subject,
-                    body,
-                    "Amount below client notification threshold.",
-                    now);
-            }
-            else
-            {
-                logEntry = NotificationLog.CreateSent(
-                    eventId,
-                    clientId,
-                    templateEventType,
-                    template.Channel,
-                    template.Id,
-                    subject,
-                    body,
-                    now);
+        }
 
-                LogNotificationDispatched(
-                    logger,
-                    template.Channel,
-                    clientId,
-                    templateEventType,
-                    eventId,
-                    correlationId ?? string.Empty);
-            }
-
-            await dbContext.NotificationLogs.AddAsync(logEntry, cancellationToken);
-
+        foreach (var entry in pendingLogs)
+        {
+            await dbContext.NotificationLogs.AddAsync(entry, cancellationToken);
             try
             {
                 await dbContext.SaveChangesAsync(cancellationToken);
             }
             catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
             {
-                dbContext.Entry(logEntry).State = EntityState.Detached;
-                LogIdempotentSkip(logger, eventId, clientId, template.Channel);
+                dbContext.Entry(entry).State = EntityState.Detached;
+                LogIdempotentSkip(logger, eventId, clientId, entry.Channel);
             }
         }
     }
@@ -347,7 +414,7 @@ public sealed partial class NotificationEventProcessor(
     private async Task<ClientNotificationPreference> EnsurePreferenceAsync(
         Guid clientId,
         bool isActive,
-        DateTimeOffset now,
+        DateTimeOffset timestampUtc,
         CancellationToken cancellationToken)
     {
         var preference = await dbContext.ClientNotificationPreferences
@@ -358,18 +425,24 @@ public sealed partial class NotificationEventProcessor(
             return preference;
         }
 
-        preference = ClientNotificationPreference.CreateDefault(clientId, null, null, isActive, now);
+        preference = ClientNotificationPreference.CreateDefault(clientId, null, null, isActive, timestampUtc);
         await dbContext.ClientNotificationPreferences.AddAsync(preference, cancellationToken);
-        await SavePreferenceUpsertSafeAsync(cancellationToken);
+
+        if (await SavePreferenceUpsertSafeAsync(cancellationToken))
+        {
+            return preference;
+        }
+
         return (await dbContext.ClientNotificationPreferences
             .FirstOrDefaultAsync(p => p.ClientId == clientId, cancellationToken))!;
     }
 
-    private async Task SavePreferenceUpsertSafeAsync(CancellationToken cancellationToken)
+    private async Task<bool> SavePreferenceUpsertSafeAsync(CancellationToken cancellationToken)
     {
         try
         {
             await dbContext.SaveChangesAsync(cancellationToken);
+            return true;
         }
         catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
         {
@@ -379,6 +452,8 @@ public sealed partial class NotificationEventProcessor(
             {
                 entry.State = EntityState.Detached;
             }
+
+            return false;
         }
     }
 

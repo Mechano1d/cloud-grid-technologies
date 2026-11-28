@@ -27,7 +27,10 @@ public sealed class NotificationsWorkerDbContext(DbContextOptions<NotificationsW
 
         modelBuilder.Entity<ClientNotificationPreference>(builder =>
         {
-            builder.ToTable("client_notification_preferences", "notifications");
+            builder.ToTable("client_notification_preferences", "notifications", t =>
+            {
+                t.HasCheckConstraint("ck_notification_preferences_threshold_non_negative", "min_amount_threshold >= 0");
+            });
             builder.HasKey(p => p.ClientId);
             builder.Property(p => p.ClientId).HasColumnName("client_id").ValueGeneratedNever();
             builder.Property(p => p.Email).HasColumnName("email").HasMaxLength(256);
@@ -58,7 +61,15 @@ public sealed class NotificationsWorkerDbContext(DbContextOptions<NotificationsW
             builder.Property(l => l.CreatedAtUtc).HasColumnName("created_at_utc").IsRequired();
             builder.Property(l => l.SentAtUtc).HasColumnName("sent_at_utc");
             builder.Property(l => l.ReadAtUtc).HasColumnName("read_at_utc");
+
+            builder.HasOne<NotificationTemplate>()
+                .WithMany()
+                .HasForeignKey(l => l.TemplateId)
+                .OnDelete(DeleteBehavior.SetNull);
+
             builder.HasIndex(l => new { l.EventId, l.ClientId, l.Channel }).IsUnique().HasDatabaseName("ux_notification_logs_idempotency");
+            builder.HasIndex(l => new { l.ClientId, l.CreatedAtUtc }).HasDatabaseName("ix_notification_logs_client_created");
+            builder.HasIndex(l => new { l.ClientId, l.Channel, l.CreatedAtUtc }).HasDatabaseName("ix_notification_logs_client_channel_created");
         });
     }
 }

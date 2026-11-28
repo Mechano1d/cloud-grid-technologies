@@ -16,4 +16,5 @@ public sealed class RabbitMqOptions
     public string DeadLetterQueueName { get; init; } = "notifications.dlq";
     public int OutboxPollIntervalSeconds { get; init; } = 2;
     public int OutboxBatchSize { get; init; } = 50;
+    public int MaxRetryCount { get; init; } = 5;
 }

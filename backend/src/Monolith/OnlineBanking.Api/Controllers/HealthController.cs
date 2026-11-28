@@ -9,16 +9,21 @@ namespace OnlineBanking.Api.Controllers;
 [ApiController]
 [AllowAnonymous]
 [Route("health")]
-public sealed class HealthController(
+public sealed partial class HealthController(
     IDatabaseHealthChecker databaseHealthChecker,
     IRabbitMqHealthChecker rabbitMqHealthChecker,
-    IDateTimeProvider dateTimeProvider) : ControllerBase
+    IDateTimeProvider dateTimeProvider,
+    ILogger<HealthController> logger) : ControllerBase
 {
     [HttpGet]
     public async Task<IActionResult> GetHealth(CancellationToken cancellationToken)
     {
-        var dbHealthy = await databaseHealthChecker.CanConnectAsync(cancellationToken);
-        var rabbitResult = await rabbitMqHealthChecker.CheckAsync(cancellationToken);
+        var dbTask = CheckDatabaseAsync(cancellationToken);
+        var rabbitTask = rabbitMqHealthChecker.CheckAsync(cancellationToken);
+        await Task.WhenAll(dbTask, rabbitTask);
+
+        var dbHealthy = dbTask.Result;
+        var rabbitResult = rabbitTask.Result;
         var overallHealthy = dbHealthy && rabbitResult.IsHealthy;
 
         var payload = new
@@ -37,4 +42,23 @@ public sealed class HealthController(
             ? Ok(payload)
             : StatusCode(StatusCodes.Status503ServiceUnavailable, payload);
     }
+
+    private async Task<bool> CheckDatabaseAsync(CancellationToken cancellationToken)
+    {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(2));
+
+        try
+        {
+            return await databaseHealthChecker.CanConnectAsync(timeoutCts.Token);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            LogDatabaseHealthTimeout(logger, ex);
+            return false;
+        }
+    }
+
+    [LoggerMessage(EventId = 1610, Level = LogLevel.Warning, Message = "Database health check timed out")]
+    private static partial void LogDatabaseHealthTimeout(ILogger logger, Exception exception);
 }

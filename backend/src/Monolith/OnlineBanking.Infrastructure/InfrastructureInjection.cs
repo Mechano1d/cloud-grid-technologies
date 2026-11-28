@@ -25,7 +25,7 @@ public static class InfrastructureInjection
         services.AddSingleton<IJwtTokenGenerator, JwtTokenGenerator>();
         services.Configure<RabbitMqOptions>(configuration.GetSection(RabbitMqOptions.SectionName));
         services.AddSingleton<IRabbitMqEventPublisher, RabbitMqEventPublisher>();
-        services.AddScoped<IRabbitMqHealthChecker, RabbitMqHealthChecker>();
+        services.AddSingleton<IRabbitMqHealthChecker, RabbitMqHealthChecker>();
 
         var jwtSection = configuration.GetSection(JwtOptions.SectionName);
         services.Configure<JwtOptions>(jwtSection);

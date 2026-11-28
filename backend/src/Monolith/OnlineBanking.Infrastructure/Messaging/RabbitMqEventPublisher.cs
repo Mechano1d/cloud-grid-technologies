@@ -1,7 +1,9 @@
+using System.Net.Sockets;
 using System.Text;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RabbitMQ.Client;
+using RabbitMQ.Client.Exceptions;
 
 namespace OnlineBanking.Infrastructure.Messaging;
 
@@ -24,6 +26,7 @@ public sealed partial class RabbitMqEventPublisher(
     private readonly SemaphoreSlim _gate = new(1, 1);
     private IConnection? _connection;
     private IChannel? _channel;
+    private volatile bool _disposed;
 
     public async Task PublishAsync(
         Guid eventId,
@@ -34,9 +37,13 @@ public sealed partial class RabbitMqEventPublisher(
         DateTimeOffset occurredAtUtc,
         CancellationToken cancellationToken = default)
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
         await _gate.WaitAsync(cancellationToken);
         try
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
             var channel = await EnsureChannelAsync(cancellationToken);
             var properties = new BasicProperties
             {
@@ -72,6 +79,12 @@ public sealed partial class RabbitMqEventPublisher(
 
     public async ValueTask DisposeAsync()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
         await _gate.WaitAsync();
         try
         {
@@ -122,14 +135,34 @@ public sealed partial class RabbitMqEventPublisher(
     {
         if (_channel is not null)
         {
-            await _channel.DisposeAsync();
-            _channel = null;
+            try
+            {
+                await _channel.DisposeAsync();
+            }
+            catch (Exception ex) when (ex is AlreadyClosedException or IOException or SocketException or TimeoutException or ObjectDisposedException)
+            {
+                LogResourceDisposeWarning(logger, ex);
+            }
+            finally
+            {
+                _channel = null;
+            }
         }
 
         if (_connection is not null)
         {
-            await _connection.DisposeAsync();
-            _connection = null;
+            try
+            {
+                await _connection.DisposeAsync();
+            }
+            catch (Exception ex) when (ex is AlreadyClosedException or IOException or SocketException or TimeoutException or ObjectDisposedException)
+            {
+                LogResourceDisposeWarning(logger, ex);
+            }
+            finally
+            {
+                _connection = null;
+            }
         }
     }
 
@@ -142,4 +175,10 @@ public sealed partial class RabbitMqEventPublisher(
         string eventType,
         Guid eventId,
         string routingKey);
+
+    [LoggerMessage(
+        EventId = 1503,
+        Level = LogLevel.Debug,
+        Message = "Ignored error while disposing RabbitMQ resource during reset")]
+    private static partial void LogResourceDisposeWarning(ILogger logger, Exception exception);
 }
