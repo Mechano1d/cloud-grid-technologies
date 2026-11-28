@@ -37,4 +37,7 @@ public interface IAccountsApi
     Task<Result<TransferExecutionResult>> ExecuteTransferAsync(
         TransferExecutionRequest request,
         CancellationToken cancellationToken = default);
+    Task<TransferExecutionResult?> GetExecutedTransferAsync(
+        Guid transactionId,
+        CancellationToken cancellationToken = default);
 }

@@ -7,7 +7,8 @@ public enum ErrorType
     Unauthorized = 2,
     Forbidden = 3,
     NotFound = 4,
-    Conflict = 5
+    Conflict = 5,
+    Unavailable = 6
 }
 
 public sealed record DomainError(string Code, string Message, ErrorType Type = ErrorType.Validation)
@@ -28,6 +29,9 @@ public sealed record DomainError(string Code, string Message, ErrorType Type = E
 
     public static DomainError Conflict(string code, string message) =>
         new(code, message, ErrorType.Conflict);
+
+    public static DomainError Unavailable(string code, string message) =>
+        new(code, message, ErrorType.Unavailable);
 }
 
 public class Result

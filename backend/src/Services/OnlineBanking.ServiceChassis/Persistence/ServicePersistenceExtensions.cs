@@ -1,0 +1,39 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using OnlineBanking.ServiceChassis.Messaging;
+using OnlineBanking.Shared.Contracts;
+using OnlineBanking.Shared.Events;
+
+namespace OnlineBanking.ServiceChassis.Persistence;
+
+public static class ServicePersistenceExtensions
+{
+    public static IServiceCollection AddServiceDbContext<TDbContext>(
+        this IServiceCollection services,
+        IConfiguration configuration,
+        string schemaName)
+        where TDbContext : DbContext
+    {
+        var connectionString = configuration.GetConnectionString("Default")
+            ?? throw new InvalidOperationException("Connection string 'ConnectionStrings:Default' is not configured.");
+
+        services.AddDbContext<TDbContext>(options =>
+            options.UseNpgsql(connectionString, npgsql => npgsql.MigrationsHistoryTable("__EFMigrationsHistory", schemaName)));
+
+        services.AddScoped<IServiceDatabaseHealthChecker, ServiceDatabaseHealthChecker<TDbContext>>();
+        services.AddScoped<IUnitOfWork, EfServiceUnitOfWork<TDbContext>>();
+
+        return services;
+    }
+
+    public static IServiceCollection AddServiceOutboxPublisher<TDbContext>(this IServiceCollection services)
+        where TDbContext : DbContext, IOutboxDbContext
+    {
+        services.AddScoped<IIntegrationEventOutbox, EfServiceOutbox<TDbContext>>();
+        services.AddScoped<ServiceOutboxBatchProcessor<TDbContext>>();
+        services.AddHostedService<ServiceOutboxPublisherBackgroundService<TDbContext>>();
+
+        return services;
+    }
+}
