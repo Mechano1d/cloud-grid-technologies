@@ -29,6 +29,8 @@ internal sealed class TransactionCategoryRepository(OnlineBankingDbContext dbCon
 
 internal sealed class PaymentTemplateRepository(OnlineBankingDbContext dbContext) : IPaymentTemplateRepository
 {
+    private const int MaxTemplatesLimit = 200;
+
     public async Task<IReadOnlyList<PaymentTemplate>> ListByClientIdAsync(
         Guid clientId,
         CancellationToken cancellationToken = default) =>
@@ -36,6 +38,7 @@ internal sealed class PaymentTemplateRepository(OnlineBankingDbContext dbContext
             .AsNoTracking()
             .Where(t => t.ClientId == clientId)
             .OrderByDescending(t => t.CreatedAtUtc)
+            .Take(MaxTemplatesLimit)
             .ToListAsync(cancellationToken);
 
     public Task<PaymentTemplate?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) =>

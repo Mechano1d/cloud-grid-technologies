@@ -61,6 +61,12 @@ namespace OnlineBanking.Persistence.Migrations
                         .HasColumnType("character varying(16)")
                         .HasColumnName("currency");
 
+                    b.Property<bool>("FrozenByAdmin")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("frozen_by_admin");
+
                     b.Property<string>("FrozenReason")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)")
@@ -597,6 +603,9 @@ namespace OnlineBanking.Persistence.Migrations
                     b.HasIndex("ClientId", "CreatedAtUtc")
                         .HasDatabaseName("ix_notification_logs_client_created");
 
+                    b.HasIndex("ClientId", "Channel", "CreatedAtUtc")
+                        .HasDatabaseName("ix_notification_logs_client_channel_created");
+
                     b.HasIndex("EventId", "ClientId", "Channel")
                         .IsUnique()
                         .HasDatabaseName("ux_notification_logs_idempotency");
@@ -666,6 +675,10 @@ namespace OnlineBanking.Persistence.Migrations
                         .HasColumnType("character varying(64)")
                         .HasColumnName("correlation_id");
 
+                    b.Property<DateTimeOffset?>("DeadLetteredAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("dead_lettered_at_utc");
+
                     b.Property<Guid>("EventId")
                         .HasColumnType("uuid")
                         .HasColumnName("event_id");
@@ -680,6 +693,10 @@ namespace OnlineBanking.Persistence.Migrations
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)")
                         .HasColumnName("last_error");
+
+                    b.Property<DateTimeOffset?>("NextRetryAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("next_retry_at_utc");
 
                     b.Property<DateTimeOffset>("OccurredAtUtc")
                         .HasColumnType("timestamp with time zone")
@@ -712,7 +729,7 @@ namespace OnlineBanking.Persistence.Migrations
 
                     b.HasIndex("Id")
                         .HasDatabaseName("ix_outbox_messages_unprocessed")
-                        .HasFilter("processed_at_utc IS NULL");
+                        .HasFilter("processed_at_utc IS NULL AND dead_lettered_at_utc IS NULL");
 
                     b.ToTable("outbox_messages", "transactions");
                 });
@@ -877,10 +894,16 @@ namespace OnlineBanking.Persistence.Migrations
                     b.HasIndex("ToAccountId")
                         .HasDatabaseName("ix_transactions_to_account_id");
 
+                    b.HasIndex("FromAccountId", "CreatedAtUtc")
+                        .HasDatabaseName("ix_transactions_from_account_created");
+
                     b.HasIndex("InitiatedByClientId", "IdempotencyKey")
                         .IsUnique()
                         .HasDatabaseName("ux_transactions_client_idempotency_key")
                         .HasFilter("idempotency_key IS NOT NULL");
+
+                    b.HasIndex("ToAccountId", "CreatedAtUtc")
+                        .HasDatabaseName("ix_transactions_to_account_created");
 
                     b.ToTable("transactions", "transactions", t =>
                         {

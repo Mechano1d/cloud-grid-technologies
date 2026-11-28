@@ -68,11 +68,13 @@ internal sealed class OutboxMessageConfiguration : IEntityTypeConfiguration<Outb
         builder.Property(o => o.OccurredAtUtc).HasColumnName("occurred_at_utc").IsRequired();
         builder.Property(o => o.ProcessedAtUtc).HasColumnName("processed_at_utc");
         builder.Property(o => o.RetryCount).HasColumnName("retry_count").IsRequired();
+        builder.Property(o => o.NextRetryAtUtc).HasColumnName("next_retry_at_utc");
+        builder.Property(o => o.DeadLetteredAtUtc).HasColumnName("dead_lettered_at_utc");
         builder.Property(o => o.LastError).HasColumnName("last_error").HasMaxLength(1000);
 
         builder.HasIndex(o => o.EventId).IsUnique().HasDatabaseName("ux_outbox_messages_event_id");
         builder.HasIndex(o => o.Id)
-            .HasFilter("processed_at_utc IS NULL")
+            .HasFilter("processed_at_utc IS NULL AND dead_lettered_at_utc IS NULL")
             .HasDatabaseName("ix_outbox_messages_unprocessed");
     }
 }

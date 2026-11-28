@@ -26,6 +26,7 @@ internal sealed class AccountConfiguration : IEntityTypeConfiguration<Account>
         builder.Property(a => a.BlockedAmount).HasColumnName("blocked_amount").HasPrecision(18, 2).IsRequired();
         builder.Property(a => a.Status).HasColumnName("status").HasConversion<string>().HasMaxLength(16).IsRequired();
         builder.Property(a => a.FrozenReason).HasColumnName("frozen_reason").HasMaxLength(500);
+        builder.Property(a => a.FrozenByAdmin).HasColumnName("frozen_by_admin").HasDefaultValue(false).IsRequired();
         builder.Property(a => a.OpenedAtUtc).HasColumnName("opened_at_utc").IsRequired();
         builder.Property(a => a.ClosedAtUtc).HasColumnName("closed_at_utc");
 

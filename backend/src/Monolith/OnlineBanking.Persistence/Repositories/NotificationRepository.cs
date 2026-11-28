@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using OnlineBanking.Module.Notifications.Application.Abstractions;
 using OnlineBanking.Module.Notifications.Domain;
 
@@ -18,7 +19,10 @@ internal sealed class NotificationRepository(OnlineBankingDbContext dbContext) :
     {
         var query = dbContext.NotificationLogs
             .AsNoTracking()
-            .Where(l => l.ClientId == clientId && l.Channel == NotificationChannel.InApp);
+            .Where(l =>
+                l.ClientId == clientId &&
+                l.Channel == NotificationChannel.InApp &&
+                l.Status == NotificationStatus.Sent);
 
         if (unreadOnly)
         {
@@ -56,4 +60,24 @@ internal sealed class NotificationRepository(OnlineBankingDbContext dbContext) :
 
     public Task SaveChangesAsync(CancellationToken cancellationToken = default) =>
         dbContext.SaveChangesAsync(cancellationToken);
+
+    public async Task<bool> TrySaveChangesAsync(CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+            return true;
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            foreach (var entry in dbContext.ChangeTracker.Entries<ClientNotificationPreference>()
+                         .Where(e => e.State == EntityState.Added)
+                         .ToList())
+            {
+                entry.State = EntityState.Detached;
+            }
+
+            return false;
+        }
+    }
 }

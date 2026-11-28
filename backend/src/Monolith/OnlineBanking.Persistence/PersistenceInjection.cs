@@ -7,6 +7,7 @@ using OnlineBanking.Module.Notifications.Application.Abstractions;
 using OnlineBanking.Module.Transactions.Application.Abstractions;
 using OnlineBanking.Persistence.Health;
 using OnlineBanking.Persistence.Repositories;
+using OnlineBanking.Shared.Contracts;
 using OnlineBanking.Shared.Events;
 
 namespace OnlineBanking.Persistence;
@@ -24,6 +25,7 @@ public static class PersistenceInjection
             options.UseNpgsql(connectionString, npgsql => npgsql.MigrationsHistoryTable("__EFMigrationsHistory", "public")));
 
         services.AddScoped<IDatabaseHealthChecker, DatabaseHealthChecker>();
+        services.AddScoped<IUnitOfWork, EfUnitOfWork>();
         services.AddScoped<IIntegrationEventOutbox, IntegrationEventOutbox>();
 
         services.AddScoped<IClientRepository, ClientRepository>();

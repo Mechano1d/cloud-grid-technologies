@@ -83,5 +83,8 @@ internal sealed class NotificationLogConfiguration : IEntityTypeConfiguration<No
 
         builder.HasIndex(l => new { l.ClientId, l.CreatedAtUtc })
             .HasDatabaseName("ix_notification_logs_client_created");
+
+        builder.HasIndex(l => new { l.ClientId, l.Channel, l.CreatedAtUtc })
+            .HasDatabaseName("ix_notification_logs_client_channel_created");
     }
 }

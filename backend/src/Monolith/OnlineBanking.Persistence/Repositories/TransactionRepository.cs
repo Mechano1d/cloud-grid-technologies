@@ -56,32 +56,31 @@ internal sealed class TransactionRepository(OnlineBankingDbContext dbContext) : 
         DateTimeOffset toUtc,
         CancellationToken cancellationToken = default)
     {
-        var periodTransactions = dbContext.Transactions
+        var summary = await dbContext.Transactions
             .AsNoTracking()
             .Where(t =>
                 t.CreatedAtUtc >= fromUtc &&
                 t.CreatedAtUtc <= toUtc &&
-                (t.FromAccountId == accountId || t.ToAccountId == accountId));
-
-        var totalIncome = await periodTransactions
-            .Where(t => t.Status == TransactionStatus.Completed && t.ToAccountId == accountId)
-            .SumAsync(t => (decimal?)t.Amount, cancellationToken) ?? 0m;
-
-        var expenseStats = await periodTransactions
-            .Where(t => t.Status == TransactionStatus.Completed && t.FromAccountId == accountId)
+                (t.FromAccountId == accountId || t.ToAccountId == accountId))
             .GroupBy(_ => 1)
             .Select(g => new
             {
-                TotalExpense = g.Sum(t => t.Amount),
-                TotalFees = g.Sum(t => t.FeeAmount)
+                TotalIncome = g.Sum(t =>
+                    t.Status == TransactionStatus.Completed && t.ToAccountId == accountId
+                        ? t.Amount
+                        : 0m),
+                TotalExpense = g.Sum(t =>
+                    t.Status == TransactionStatus.Completed && t.FromAccountId == accountId
+                        ? t.Amount
+                        : 0m),
+                TotalFees = g.Sum(t =>
+                    t.Status == TransactionStatus.Completed && t.FromAccountId == accountId
+                        ? t.FeeAmount
+                        : 0m),
+                CompletedCount = g.Count(t => t.Status == TransactionStatus.Completed),
+                FailedCount = g.Count(t => t.Status == TransactionStatus.Failed)
             })
             .FirstOrDefaultAsync(cancellationToken);
-
-        var completedCount = await periodTransactions
-            .CountAsync(t => t.Status == TransactionStatus.Completed, cancellationToken);
-
-        var failedCount = await periodTransactions
-            .CountAsync(t => t.Status == TransactionStatus.Failed, cancellationToken);
 
         var categoryBreakdown = await (
                 from t in dbContext.Transactions.AsNoTracking()
@@ -107,11 +106,11 @@ internal sealed class TransactionRepository(OnlineBankingDbContext dbContext) : 
             .ToListAsync(cancellationToken);
 
         return new AccountAggregatesResult(
-            totalIncome,
-            expenseStats?.TotalExpense ?? 0m,
-            expenseStats?.TotalFees ?? 0m,
-            completedCount,
-            failedCount,
+            summary?.TotalIncome ?? 0m,
+            summary?.TotalExpense ?? 0m,
+            summary?.TotalFees ?? 0m,
+            summary?.CompletedCount ?? 0,
+            summary?.FailedCount ?? 0,
             categoryBreakdown);
     }
 

@@ -47,6 +47,8 @@ internal sealed class TransactionConfiguration : IEntityTypeConfiguration<Transa
 
         builder.HasIndex(t => t.FromAccountId).HasDatabaseName("ix_transactions_from_account_id");
         builder.HasIndex(t => t.ToAccountId).HasDatabaseName("ix_transactions_to_account_id");
+        builder.HasIndex(t => new { t.FromAccountId, t.CreatedAtUtc }).HasDatabaseName("ix_transactions_from_account_created");
+        builder.HasIndex(t => new { t.ToAccountId, t.CreatedAtUtc }).HasDatabaseName("ix_transactions_to_account_created");
         builder.HasIndex(t => t.CategoryId).HasDatabaseName("ix_transactions_category_id");
         builder.HasIndex(t => t.CreatedAtUtc).HasDatabaseName("ix_transactions_created_at_utc");
     }
