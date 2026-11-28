@@ -1,0 +1,377 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres-clients:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${CLIENTS_DB:-online_banking_clients}
+      POSTGRES_USER: ${POSTGRES_USER:-banking_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    expose:
+      - "5432"
+    volumes:
+      - postgres_clients_data:/var/lib/postgresql/data
+    networks:
+      - data_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-banking_user} -d ${CLIENTS_DB:-online_banking_clients}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 128M
+    logging: *default-logging
+
+  postgres-accounts:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${ACCOUNTS_DB:-online_banking_accounts}
+      POSTGRES_USER: ${POSTGRES_USER:-banking_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    expose:
+      - "5432"
+    volumes:
+      - postgres_accounts_data:/var/lib/postgresql/data
+    networks:
+      - data_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-banking_user} -d ${ACCOUNTS_DB:-online_banking_accounts}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 128M
+    logging: *default-logging
+
+  postgres-transactions:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${TRANSACTIONS_DB:-online_banking_transactions}
+      POSTGRES_USER: ${POSTGRES_USER:-banking_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    expose:
+      - "5432"
+    volumes:
+      - postgres_transactions_data:/var/lib/postgresql/data
+    networks:
+      - data_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-banking_user} -d ${TRANSACTIONS_DB:-online_banking_transactions}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 128M
+    logging: *default-logging
+
+  postgres-notifications:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${NOTIFICATIONS_DB:-online_banking_notifications}
+      POSTGRES_USER: ${POSTGRES_USER:-banking_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    expose:
+      - "5432"
+    volumes:
+      - postgres_notifications_data:/var/lib/postgresql/data
+    networks:
+      - data_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-banking_user} -d ${NOTIFICATIONS_DB:-online_banking_notifications}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 128M
+    logging: *default-logging
+
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-guest}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD is required}
+    expose:
+      - "5672"
+      - "15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    networks:
+      - data_net
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+    logging: *default-logging
+
+  client-service:
+    build:
+      context: .
+      dockerfile: infra/Dockerfile.client-service
+    restart: unless-stopped
+    environment:
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
+      ASPNETCORE_HTTP_PORTS: "8080"
+      ConnectionStrings__Default: Host=postgres-clients;Port=5432;Database=${CLIENTS_DB:-online_banking_clients};Username=${POSTGRES_USER:-banking_user};Password=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      Jwt__Issuer: ${JWT_ISSUER:-OnlineBanking.Api}
+      Jwt__Audience: ${JWT_AUDIENCE:-OnlineBanking.Web}
+      Jwt__SecretKey: ${JWT_SECRET_KEY:?JWT_SECRET_KEY is required}
+      Jwt__ExpirationMinutes: ${JWT_EXPIRATION_MINUTES:-60}
+      Cors__AllowedOrigins: ${CORS_ALLOWED_ORIGINS:-http://localhost:8080,http://localhost:5173}
+      Database__ApplyMigrationsOnStartup: ${DB_APPLY_MIGRATIONS_ON_STARTUP:-true}
+      Database__SeedOnStartup: ${DB_SEED_ON_STARTUP:-false}
+      InternalAuth__ApiKey: ${INTERNAL_API_KEY:?INTERNAL_API_KEY is required}
+      RabbitMq__Enabled: ${RABBITMQ_ENABLED:-true}
+      RabbitMq__Host: rabbitmq
+      RabbitMq__Port: "5672"
+      RabbitMq__UserName: ${RABBITMQ_USER:-guest}
+      RabbitMq__Password: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD is required}
+      RabbitMq__ExchangeName: ${RABBITMQ_EXCHANGE:-onlinebanking.events}
+    expose:
+      - "8080"
+    depends_on:
+      postgres-clients:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - app_net
+      - data_net
+    deploy:
+      resources:
+        limits:
+          cpus: "0.35"
+          memory: 224M
+    logging: *default-logging
+
+  account-service:
+    build:
+      context: .
+      dockerfile: infra/Dockerfile.account-service
+    restart: unless-stopped
+    environment:
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
+      ASPNETCORE_HTTP_PORTS: "8080"
+      ConnectionStrings__Default: Host=postgres-accounts;Port=5432;Database=${ACCOUNTS_DB:-online_banking_accounts};Username=${POSTGRES_USER:-banking_user};Password=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      Jwt__Issuer: ${JWT_ISSUER:-OnlineBanking.Api}
+      Jwt__Audience: ${JWT_AUDIENCE:-OnlineBanking.Web}
+      Jwt__SecretKey: ${JWT_SECRET_KEY:?JWT_SECRET_KEY is required}
+      Jwt__ExpirationMinutes: ${JWT_EXPIRATION_MINUTES:-60}
+      Cors__AllowedOrigins: ${CORS_ALLOWED_ORIGINS:-http://localhost:8080,http://localhost:5173}
+      Database__ApplyMigrationsOnStartup: ${DB_APPLY_MIGRATIONS_ON_STARTUP:-true}
+      Database__SeedOnStartup: ${DB_SEED_ON_STARTUP:-false}
+      InternalAuth__ApiKey: ${INTERNAL_API_KEY:?INTERNAL_API_KEY is required}
+      Services__ClientService__BaseUrl: http://client-service:8080
+      RabbitMq__Enabled: ${RABBITMQ_ENABLED:-true}
+      RabbitMq__Host: rabbitmq
+      RabbitMq__Port: "5672"
+      RabbitMq__UserName: ${RABBITMQ_USER:-guest}
+      RabbitMq__Password: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD is required}
+      RabbitMq__ExchangeName: ${RABBITMQ_EXCHANGE:-onlinebanking.events}
+    expose:
+      - "8080"
+    depends_on:
+      postgres-accounts:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      client-service:
+        condition: service_healthy
+    networks:
+      - app_net
+      - data_net
+    deploy:
+      resources:
+        limits:
+          cpus: "0.45"
+          memory: 224M
+    logging: *default-logging
+
+  transaction-service:
+    build:
+      context: .
+      dockerfile: infra/Dockerfile.transaction-service
+    restart: unless-stopped
+    environment:
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
+      ASPNETCORE_HTTP_PORTS: "8080"
+      ConnectionStrings__Default: Host=postgres-transactions;Port=5432;Database=${TRANSACTIONS_DB:-online_banking_transactions};Username=${POSTGRES_USER:-banking_user};Password=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      Jwt__Issuer: ${JWT_ISSUER:-OnlineBanking.Api}
+      Jwt__Audience: ${JWT_AUDIENCE:-OnlineBanking.Web}
+      Jwt__SecretKey: ${JWT_SECRET_KEY:?JWT_SECRET_KEY is required}
+      Jwt__ExpirationMinutes: ${JWT_EXPIRATION_MINUTES:-60}
+      Cors__AllowedOrigins: ${CORS_ALLOWED_ORIGINS:-http://localhost:8080,http://localhost:5173}
+      Database__ApplyMigrationsOnStartup: ${DB_APPLY_MIGRATIONS_ON_STARTUP:-true}
+      Database__SeedOnStartup: ${DB_SEED_ON_STARTUP:-false}
+      InternalAuth__ApiKey: ${INTERNAL_API_KEY:?INTERNAL_API_KEY is required}
+      Services__ClientService__BaseUrl: http://client-service:8080
+      Services__AccountService__BaseUrl: http://account-service:8080
+      RabbitMq__Enabled: ${RABBITMQ_ENABLED:-true}
+      RabbitMq__Host: rabbitmq
+      RabbitMq__Port: "5672"
+      RabbitMq__UserName: ${RABBITMQ_USER:-guest}
+      RabbitMq__Password: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD is required}
+      RabbitMq__ExchangeName: ${RABBITMQ_EXCHANGE:-onlinebanking.events}
+    expose:
+      - "8080"
+    depends_on:
+      postgres-transactions:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      client-service:
+        condition: service_healthy
+      account-service:
+        condition: service_healthy
+    networks:
+      - app_net
+      - data_net
+    deploy:
+      resources:
+        limits:
+          cpus: "0.45"
+          memory: 224M
+    logging: *default-logging
+
+  notification-service:
+    build:
+      context: .
+      dockerfile: infra/Dockerfile.notification-service
+    restart: unless-stopped
+    environment:
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
+      ASPNETCORE_HTTP_PORTS: "8080"
+      ConnectionStrings__Default: Host=postgres-notifications;Port=5432;Database=${NOTIFICATIONS_DB:-online_banking_notifications};Username=${POSTGRES_USER:-banking_user};Password=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      Jwt__Issuer: ${JWT_ISSUER:-OnlineBanking.Api}
+      Jwt__Audience: ${JWT_AUDIENCE:-OnlineBanking.Web}
+      Jwt__SecretKey: ${JWT_SECRET_KEY:?JWT_SECRET_KEY is required}
+      Jwt__ExpirationMinutes: ${JWT_EXPIRATION_MINUTES:-60}
+      Cors__AllowedOrigins: ${CORS_ALLOWED_ORIGINS:-http://localhost:8080,http://localhost:5173}
+      Database__ApplyMigrationsOnStartup: ${DB_APPLY_MIGRATIONS_ON_STARTUP:-true}
+      Database__SeedOnStartup: ${DB_SEED_ON_STARTUP:-false}
+      InternalAuth__ApiKey: ${INTERNAL_API_KEY:?INTERNAL_API_KEY is required}
+      Services__ClientService__BaseUrl: http://client-service:8080
+      RabbitMq__Enabled: ${RABBITMQ_ENABLED:-true}
+      RabbitMq__Host: rabbitmq
+      RabbitMq__Port: "5672"
+      RabbitMq__UserName: ${RABBITMQ_USER:-guest}
+      RabbitMq__Password: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD is required}
+      RabbitMq__ExchangeName: ${RABBITMQ_EXCHANGE:-onlinebanking.events}
+    expose:
+      - "8080"
+    depends_on:
+      postgres-notifications:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      client-service:
+        condition: service_healthy
+    networks:
+      - app_net
+      - data_net
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 224M
+    logging: *default-logging
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: /
+    restart: unless-stopped
+    expose:
+      - "80"
+    networks:
+      - edge_net
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1/"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 128M
+    logging: *default-logging
+
+  gateway:
+    build:
+      context: ./gateway
+      dockerfile: Dockerfile.microservices
+    restart: unless-stopped
+    ports:
+      - "${MICROSERVICES_GATEWAY_PORT:-8080}:8080"
+    depends_on:
+      client-service:
+        condition: service_healthy
+      account-service:
+        condition: service_healthy
+      transaction-service:
+        condition: service_healthy
+      notification-service:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
+    networks:
+      - edge_net
+      - app_net
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 128M
+    logging: *default-logging
+
+volumes:
+  postgres_clients_data:
+  postgres_accounts_data:
+  postgres_transactions_data:
+  postgres_notifications_data:
+  rabbitmq_data:
+
+networks:
+  edge_net:
+    driver: bridge
+  app_net:
+    driver: bridge
+    internal: true
+  data_net:
+    driver: bridge
+    internal: true
