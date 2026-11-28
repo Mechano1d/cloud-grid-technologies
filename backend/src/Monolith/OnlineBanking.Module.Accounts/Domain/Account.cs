@@ -39,6 +39,7 @@ public sealed class Account
     public decimal AvailableBalance => Balance - BlockedAmount;
     public AccountStatus Status { get; private set; }
     public string? FrozenReason { get; private set; }
+    public bool FrozenByAdmin { get; private set; }
     public DateTimeOffset OpenedAtUtc { get; private set; }
     public DateTimeOffset? ClosedAtUtc { get; private set; }
 
@@ -207,7 +208,7 @@ public sealed class Account
         return Result.Success();
     }
 
-    public Result Freeze(string reason)
+    public Result Freeze(string reason, bool frozenByAdmin = false)
     {
         if (Status == AccountStatus.Closed)
         {
@@ -233,10 +234,11 @@ public sealed class Account
 
         Status = AccountStatus.Frozen;
         FrozenReason = trimmedReason;
+        FrozenByAdmin = frozenByAdmin;
         return Result.Success();
     }
 
-    public Result Unfreeze()
+    public Result Unfreeze(bool isAdmin = false)
     {
         if (Status != AccountStatus.Frozen)
         {
@@ -245,8 +247,16 @@ public sealed class Account
                 "Only frozen accounts can be unfrozen."));
         }
 
+        if (FrozenByAdmin && !isAdmin)
+        {
+            return Result.Failure(DomainError.Forbidden(
+                "Accounts.AdminFreezeRequired",
+                "Account frozen by an administrator can only be unfrozen by an administrator."));
+        }
+
         Status = AccountStatus.Active;
         FrozenReason = null;
+        FrozenByAdmin = false;
         return Result.Success();
     }
 
@@ -268,6 +278,7 @@ public sealed class Account
 
         Status = AccountStatus.Closed;
         FrozenReason = null;
+        FrozenByAdmin = false;
         ClosedAtUtc = closedAtUtc;
         return Result.Success();
     }

@@ -157,14 +157,29 @@ public sealed class Client
                 "Client is already KYC verified."));
         }
 
+        if (KycStatus == KycStatus.Pending)
+        {
+            return Result.Failure(DomainError.Conflict(
+                "Clients.KycAlreadyPending",
+                "A KYC verification request is already pending."));
+        }
+
         KycStatus = KycStatus.Pending;
         UpdatedAtUtc = updatedAtUtc;
         return Result.Success();
     }
 
-    public void ApplyKycDecision(bool approved, DateTimeOffset updatedAtUtc)
+    public Result ApplyKycDecision(bool approved, DateTimeOffset updatedAtUtc)
     {
+        if (KycStatus == KycStatus.Verified && !approved)
+        {
+            return Result.Failure(DomainError.Conflict(
+                "Clients.AlreadyKycVerified",
+                "Verified KYC status cannot be downgraded."));
+        }
+
         KycStatus = approved ? KycStatus.Verified : KycStatus.Rejected;
         UpdatedAtUtc = updatedAtUtc;
+        return Result.Success();
     }
 }

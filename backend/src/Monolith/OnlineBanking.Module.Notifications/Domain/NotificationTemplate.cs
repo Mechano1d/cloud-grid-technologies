@@ -1,4 +1,4 @@
-using System.Text;
+using System.Text.RegularExpressions;
 using OnlineBanking.Shared.Results;
 
 namespace OnlineBanking.Module.Notifications.Domain;
@@ -79,7 +79,7 @@ public sealed class NotificationTemplate
     }
 }
 
-public static class TemplateRenderer
+public static partial class TemplateRenderer
 {
     public static string Render(string template, IReadOnlyDictionary<string, string> tokens)
     {
@@ -88,14 +88,14 @@ public static class TemplateRenderer
             return template;
         }
 
-        var builder = new StringBuilder(template);
-        foreach (var pair in tokens)
-        {
-            builder.Replace("{{" + pair.Key + "}}", pair.Value ?? string.Empty);
-        }
-
-        return builder.ToString();
+        return PlaceholderRegex().Replace(template, match =>
+            tokens.TryGetValue(match.Groups[1].Value, out var value)
+                ? value ?? string.Empty
+                : match.Value);
     }
+
+    [GeneratedRegex(@"\{\{([A-Za-z0-9_]+)\}\}", RegexOptions.CultureInvariant)]
+    private static partial Regex PlaceholderRegex();
 }
 
 public sealed record NotificationTemplateSeed(

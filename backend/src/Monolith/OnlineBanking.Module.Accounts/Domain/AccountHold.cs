@@ -90,6 +90,13 @@ public sealed class AccountHold
                 "Only active holds can be captured."));
         }
 
+        if (ExpiresAtUtc.HasValue && resolvedAtUtc >= ExpiresAtUtc.Value)
+        {
+            return Result.Failure(DomainError.Conflict(
+                "Accounts.HoldExpired",
+                "Expired holds cannot be captured."));
+        }
+
         Status = HoldStatus.Captured;
         ResolvedAtUtc = resolvedAtUtc;
         return Result.Success();
@@ -105,6 +112,20 @@ public sealed class AccountHold
         }
 
         Status = HoldStatus.Released;
+        ResolvedAtUtc = resolvedAtUtc;
+        return Result.Success();
+    }
+
+    public Result Expire(DateTimeOffset resolvedAtUtc)
+    {
+        if (Status != HoldStatus.Active)
+        {
+            return Result.Failure(DomainError.Conflict(
+                "Accounts.HoldNotActive",
+                "Only active holds can expire."));
+        }
+
+        Status = HoldStatus.Expired;
         ResolvedAtUtc = resolvedAtUtc;
         return Result.Success();
     }

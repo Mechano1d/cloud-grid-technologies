@@ -15,7 +15,7 @@ public interface IAccountRepository
     Task<bool> ExistsByIbanAsync(string normalizedIban, CancellationToken cancellationToken = default);
     Task AddAsync(Account account, CancellationToken cancellationToken = default);
     Task SaveChangesAsync(CancellationToken cancellationToken = default);
-    Task<Result<Account>> CloseAccountAtomicAsync(
+    Task<Result<(Account Account, AccountStatus PreviousStatus)>> CloseAccountAtomicAsync(
         Guid accountId,
         Guid ownerClientId,
         DateTimeOffset closedAtUtc,
@@ -59,6 +59,7 @@ public interface IAccountLimitRepository
     Task<AccountLimit?> GetByAccountIdAsNoTrackingAsync(Guid accountId, CancellationToken cancellationToken = default);
     Task AddAsync(AccountLimit limit, CancellationToken cancellationToken = default);
     Task SaveChangesAsync(CancellationToken cancellationToken = default);
+    Task<bool> TrySaveChangesAsync(CancellationToken cancellationToken = default);
 }
 
 public interface IAccountHoldRepository

@@ -1,5 +1,17 @@
 namespace OnlineBanking.Shared.Events;
 
+public static class EventTypes
+{
+    public const string PaymentCompleted = "PaymentCompleted";
+    public const string PaymentReceived = "PaymentReceived";
+    public const string PaymentFailed = "PaymentFailed";
+    public const string ClientRegistered = "ClientRegistered";
+    public const string ClientStatusChanged = "ClientStatusChanged";
+    public const string ClientKycReviewed = "ClientKycReviewed";
+    public const string AccountStatusChanged = "AccountStatusChanged";
+    public const string AccountHoldChanged = "AccountHoldChanged";
+}
+
 public static class EventRoutingKeys
 {
     public const string PaymentCompleted = "payment.completed";
@@ -45,7 +57,7 @@ public sealed record PaymentCompletedEvent(
     string Currency,
     string? Description) : IIntegrationEvent
 {
-    public string EventType => "PaymentCompleted";
+    public string EventType => EventTypes.PaymentCompleted;
     public string RoutingKey => EventRoutingKeys.PaymentCompleted;
 }
 
@@ -63,7 +75,7 @@ public sealed record PaymentFailedEvent(
     string FailureCode,
     string FailureReason) : IIntegrationEvent
 {
-    public string EventType => "PaymentFailed";
+    public string EventType => EventTypes.PaymentFailed;
     public string RoutingKey => EventRoutingKeys.PaymentFailed;
 }
 
@@ -78,7 +90,7 @@ public sealed record ClientRegisteredEvent(
     string Status,
     string KycStatus) : IIntegrationEvent
 {
-    public string EventType => "ClientRegistered";
+    public string EventType => EventTypes.ClientRegistered;
     public string RoutingKey => EventRoutingKeys.ClientRegistered;
 }
 
@@ -92,7 +104,7 @@ public sealed record ClientStatusChangedEvent(
     string? Reason,
     Guid ChangedByClientId) : IIntegrationEvent
 {
-    public string EventType => "ClientStatusChanged";
+    public string EventType => EventTypes.ClientStatusChanged;
     public string RoutingKey => EventRoutingKeys.ClientStatusChanged;
 }
 
@@ -105,7 +117,7 @@ public sealed record ClientKycReviewedEvent(
     string KycStatus,
     string? ReviewNote) : IIntegrationEvent
 {
-    public string EventType => "ClientKycReviewed";
+    public string EventType => EventTypes.ClientKycReviewed;
     public string RoutingKey => EventRoutingKeys.ClientKycReviewed;
 }
 
@@ -120,7 +132,7 @@ public sealed record AccountStatusChangedEvent(
     string NewStatus,
     string? Reason) : IIntegrationEvent
 {
-    public string EventType => "AccountStatusChanged";
+    public string EventType => EventTypes.AccountStatusChanged;
     public string RoutingKey => EventRoutingKeys.AccountStatusChanged;
 }
 
@@ -136,6 +148,6 @@ public sealed record AccountHoldChangedEvent(
     string Currency,
     string? Reason) : IIntegrationEvent
 {
-    public string EventType => "AccountHoldChanged";
+    public string EventType => EventTypes.AccountHoldChanged;
     public string RoutingKey => EventRoutingKeys.AccountHoldChanged;
 }

@@ -3,6 +3,7 @@ using OnlineBanking.Infrastructure.Auth;
 using OnlineBanking.Module.Clients.Application.Abstractions;
 using OnlineBanking.Module.Clients.Application.Dtos;
 using OnlineBanking.Module.Clients.Domain;
+using OnlineBanking.Shared.Contracts;
 using OnlineBanking.Shared.Events;
 using OnlineBanking.Shared.Results;
 using OnlineBanking.Shared.Time;
@@ -14,6 +15,7 @@ public sealed partial class ClientsService(
     IClientStatusHistoryRepository statusHistoryRepository,
     IClientSessionRepository sessionRepository,
     IIntegrationEventOutbox outbox,
+    IUnitOfWork unitOfWork,
     ICorrelationContext correlationContext,
     ICurrentUser currentUser,
     IDateTimeProvider dateTimeProvider,
@@ -51,6 +53,20 @@ public sealed partial class ClientsService(
         UpdateClientStatusRequest request,
         CancellationToken cancellationToken = default)
     {
+        if (!currentUser.TryGetClientId(out var actorClientId))
+        {
+            return Result.Failure<ClientResponse>(DomainError.Unauthorized(
+                "Auth.Unauthenticated",
+                "Authentication is required."));
+        }
+
+        if (!await clientRepository.IsActiveAsync(actorClientId, cancellationToken))
+        {
+            return Result.Failure<ClientResponse>(DomainError.Forbidden(
+                "Clients.Inactive",
+                "Actor client account is not active."));
+        }
+
         ClientStatus? parsedStatus = request.Status?.Trim().ToUpperInvariant() switch
         {
             "ACTIVE" => ClientStatus.Active,
@@ -65,18 +81,19 @@ public sealed partial class ClientsService(
                 "Status must be Active or Blocked."));
         }
 
-        if (currentUser.TryGetClientId(out var actorClientId) &&
-            actorClientId == clientId &&
-            newStatus == ClientStatus.Blocked)
+        if (actorClientId == clientId && newStatus == ClientStatus.Blocked)
         {
             return Result.Failure<ClientResponse>(DomainError.Conflict(
                 "Clients.CannotBlockSelf",
                 "Administrators cannot block their own account."));
         }
 
+        await using var tx = await unitOfWork.BeginTransactionAsync(cancellationToken);
+
         var client = await clientRepository.GetByIdAsync(clientId, cancellationToken);
         if (client is null)
         {
+            await tx.RollbackAsync(cancellationToken);
             return Result.Failure<ClientResponse>(DomainError.NotFound(
                 "Clients.NotFound",
                 "Client was not found."));
@@ -87,6 +104,7 @@ public sealed partial class ClientsService(
         var updateResult = client.UpdateStatus(newStatus, request.Reason, now);
         if (updateResult.IsFailure)
         {
+            await tx.RollbackAsync(cancellationToken);
             return Result.Failure<ClientResponse>(updateResult.Error);
         }
 
@@ -118,8 +136,9 @@ public sealed partial class ClientsService(
             cancellationToken);
 
         await clientRepository.SaveChangesAsync(cancellationToken);
-        LogClientStatusUpdated(logger, clientId, newStatus, actorClientId);
+        await tx.CommitAsync(cancellationToken);
 
+        LogClientStatusUpdated(logger, clientId, newStatus, actorClientId);
         return Result.Success(MapToResponse(client));
     }
 

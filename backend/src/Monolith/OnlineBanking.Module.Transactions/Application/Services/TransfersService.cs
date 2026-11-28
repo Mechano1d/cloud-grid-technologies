@@ -17,6 +17,7 @@ public sealed partial class TransfersService(
     IAccountsApi accountsApi,
     IClientsApi clientsApi,
     IIntegrationEventOutbox outbox,
+    IUnitOfWork unitOfWork,
     ICorrelationContext correlationContext,
     ICurrentUser currentUser,
     IDateTimeProvider dateTimeProvider,
@@ -169,93 +170,16 @@ public sealed partial class TransfersService(
                 "Duplicate transfer request."));
         }
 
-        Result<TransferExecutionResult> executionResult;
-        try
-        {
-            executionResult = await accountsApi.ExecuteTransferAsync(
-                new TransferExecutionRequest(
-                    transaction.Id,
-                    fromAccount.Id,
-                    toAccount.Id,
-                    request.Amount,
-                    fromAccount.Currency,
-                    feeAmount),
-                cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            var failedAt = dateTimeProvider.UtcNow;
-            var failureError = DomainError.Conflict(
-                "Transactions.ExecutionFailed",
-                "Transfer execution failed unexpectedly.");
-            transaction.MarkFailed(failureError, failedAt);
-            await outbox.EnqueueAsync(
-                new PaymentFailedEvent(
-                    Guid.NewGuid(),
-                    failedAt,
-                    correlationContext.CorrelationId,
-                    transaction.Id,
-                    transaction.FromAccountId,
-                    transaction.ToAccountId,
-                    clientId,
-                    transaction.ToIban,
-                    transaction.Amount,
-                    transaction.Currency,
-                    failureError.Code,
-                    failureError.Message),
-                CancellationToken.None);
-            await transactionRepository.SaveChangesAsync(CancellationToken.None);
-            LogTransferException(logger, ex, transaction.Id, fromAccount.Id, toAccount.Id);
-            throw;
-        }
-
-        if (executionResult.IsFailure)
-        {
-            var failedAt = dateTimeProvider.UtcNow;
-            transaction.MarkFailed(executionResult.Error, failedAt);
-            await outbox.EnqueueAsync(
-                new PaymentFailedEvent(
-                    Guid.NewGuid(),
-                    failedAt,
-                    correlationContext.CorrelationId,
-                    transaction.Id,
-                    transaction.FromAccountId,
-                    transaction.ToAccountId,
-                    clientId,
-                    transaction.ToIban,
-                    transaction.Amount,
-                    transaction.Currency,
-                    executionResult.Error.Code,
-                    executionResult.Error.Message),
-                CancellationToken.None);
-            await transactionRepository.SaveChangesAsync(CancellationToken.None);
-            LogTransferFailed(logger, transaction.Id, fromAccount.Id, toAccount.Id, executionResult.Error.Code);
-            return Result.Failure<TransactionResponse>(executionResult.Error);
-        }
-
-        var completedAt = dateTimeProvider.UtcNow;
-        var executed = executionResult.Value;
-        transaction.MarkCompleted(completedAt);
-        await outbox.EnqueueAsync(
-            new PaymentCompletedEvent(
-                Guid.NewGuid(),
-                completedAt,
-                correlationContext.CorrelationId,
-                transaction.Id,
-                executed.FromAccountId,
-                executed.ToAccountId,
-                executed.FromClientId,
-                executed.ToClientId,
-                transaction.ToIban,
-                executed.Amount,
-                executed.FeeAmount,
-                executed.Currency,
-                transaction.Description),
-            CancellationToken.None);
-        await transactionRepository.SaveChangesAsync(CancellationToken.None);
-        LogTransferCompleted(logger, transaction.Id, fromAccount.Id, toAccount.Id, request.Amount, fromAccount.Currency);
-
-        return Result.Success(MapToResponse(transaction, category?.Code));
+        return await ExecuteWithinUnitOfWorkAsync(
+            transaction,
+            clientId,
+            fromAccount.Id,
+            toAccount.Id,
+            request.Amount,
+            fromAccount.Currency,
+            feeAmount,
+            category?.Code,
+            cancellationToken);
     }
 
     public async Task<Result<TransactionPageResponse>> ListAsync(
@@ -445,6 +369,105 @@ public sealed partial class TransfersService(
                 c.CategoryName,
                 c.TotalAmount,
                 c.TransactionCount)).ToList()));
+    }
+
+    private async Task<Result<TransactionResponse>> ExecuteWithinUnitOfWorkAsync(
+        Transaction transaction,
+        Guid clientId,
+        Guid fromAccountId,
+        Guid toAccountId,
+        decimal amount,
+        string currency,
+        decimal feeAmount,
+        string? categoryCode,
+        CancellationToken cancellationToken)
+    {
+        await using var tx = await unitOfWork.BeginTransactionAsync(cancellationToken);
+
+        Result<TransferExecutionResult> executionResult;
+        try
+        {
+            executionResult = await accountsApi.ExecuteTransferAsync(
+                new TransferExecutionRequest(
+                    transaction.Id,
+                    fromAccountId,
+                    toAccountId,
+                    amount,
+                    currency,
+                    feeAmount),
+                cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            await tx.RollbackAsync(CancellationToken.None);
+            var failureError = DomainError.Conflict(
+                "Transactions.ExecutionFailed",
+                "Transfer execution failed unexpectedly.");
+            await PersistFailedTransferAsync(transaction, clientId, failureError);
+            LogTransferException(logger, ex, transaction.Id, fromAccountId, toAccountId);
+            throw;
+        }
+
+        if (executionResult.IsFailure)
+        {
+            await tx.RollbackAsync(CancellationToken.None);
+            await PersistFailedTransferAsync(transaction, clientId, executionResult.Error);
+            LogTransferFailed(logger, transaction.Id, fromAccountId, toAccountId, executionResult.Error.Code);
+            return Result.Failure<TransactionResponse>(executionResult.Error);
+        }
+
+        var completedAt = dateTimeProvider.UtcNow;
+        var executed = executionResult.Value;
+        transaction.MarkCompleted(completedAt);
+        await outbox.EnqueueAsync(
+            new PaymentCompletedEvent(
+                Guid.NewGuid(),
+                completedAt,
+                correlationContext.CorrelationId,
+                transaction.Id,
+                executed.FromAccountId,
+                executed.ToAccountId,
+                executed.FromClientId,
+                executed.ToClientId,
+                transaction.ToIban,
+                executed.Amount,
+                executed.FeeAmount,
+                executed.Currency,
+                transaction.Description),
+            CancellationToken.None);
+
+        await transactionRepository.SaveChangesAsync(CancellationToken.None);
+        await tx.CommitAsync(CancellationToken.None);
+
+        LogTransferCompleted(logger, transaction.Id, fromAccountId, toAccountId, amount, currency);
+        return Result.Success(MapToResponse(transaction, categoryCode));
+    }
+
+    private async Task PersistFailedTransferAsync(
+        Transaction transaction,
+        Guid clientId,
+        DomainError failureError)
+    {
+        var failedAt = dateTimeProvider.UtcNow;
+        await using var failureTx = await unitOfWork.BeginTransactionAsync(CancellationToken.None);
+        transaction.MarkFailed(failureError, failedAt);
+        await outbox.EnqueueAsync(
+            new PaymentFailedEvent(
+                Guid.NewGuid(),
+                failedAt,
+                correlationContext.CorrelationId,
+                transaction.Id,
+                transaction.FromAccountId,
+                transaction.ToAccountId,
+                clientId,
+                transaction.ToIban,
+                transaction.Amount,
+                transaction.Currency,
+                failureError.Code,
+                failureError.Message),
+            CancellationToken.None);
+        await transactionRepository.SaveChangesAsync(CancellationToken.None);
+        await failureTx.CommitAsync(CancellationToken.None);
     }
 
     private async Task<Result<TransactionResponse>> EvaluateIdempotentReplayAsync(

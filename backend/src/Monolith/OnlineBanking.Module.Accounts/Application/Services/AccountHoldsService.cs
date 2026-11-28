@@ -3,6 +3,7 @@ using OnlineBanking.Infrastructure.Auth;
 using OnlineBanking.Module.Accounts.Application.Abstractions;
 using OnlineBanking.Module.Accounts.Application.Dtos;
 using OnlineBanking.Module.Accounts.Domain;
+using OnlineBanking.Shared.Contracts;
 using OnlineBanking.Shared.Events;
 using OnlineBanking.Shared.Results;
 using OnlineBanking.Shared.Time;
@@ -12,7 +13,9 @@ namespace OnlineBanking.Module.Accounts.Application.Services;
 public sealed partial class AccountHoldsService(
     IAccountRepository accountRepository,
     IAccountHoldRepository holdRepository,
+    IClientsApi clientsApi,
     IIntegrationEventOutbox outbox,
+    IUnitOfWork unitOfWork,
     ICorrelationContext correlationContext,
     ICurrentUser currentUser,
     IDateTimeProvider dateTimeProvider,
@@ -54,7 +57,23 @@ public sealed partial class AccountHoldsService(
         PlaceHoldRequest request,
         CancellationToken cancellationToken = default)
     {
+        if (!currentUser.TryGetClientId(out var actorClientId))
+        {
+            return Result.Failure<AccountHoldResponse>(DomainError.Unauthorized(
+                "Auth.Unauthenticated",
+                "Authentication is required."));
+        }
+
+        if (!await clientsApi.IsActiveClientAsync(actorClientId, cancellationToken))
+        {
+            return Result.Failure<AccountHoldResponse>(DomainError.Forbidden(
+                "Clients.Inactive",
+                "Actor client account is not active."));
+        }
+
         var now = dateTimeProvider.UtcNow;
+        await using var tx = await unitOfWork.BeginTransactionAsync(cancellationToken);
+
         var result = await accountRepository.PlaceHoldAtomicAsync(
             accountId,
             request.Amount,
@@ -65,6 +84,7 @@ public sealed partial class AccountHoldsService(
 
         if (result.IsFailure)
         {
+            await tx.RollbackAsync(cancellationToken);
             return Result.Failure<AccountHoldResponse>(result.Error);
         }
 
@@ -83,6 +103,7 @@ public sealed partial class AccountHoldsService(
                 hold.Reason),
             cancellationToken);
         await accountRepository.SaveChangesAsync(cancellationToken);
+        await tx.CommitAsync(cancellationToken);
 
         LogHoldChanged(logger, hold.Id, account.Id, "Placed", hold.Amount);
         return Result.Success(MapToResponse(hold));
@@ -93,10 +114,27 @@ public sealed partial class AccountHoldsService(
         Guid holdId,
         CancellationToken cancellationToken = default)
     {
+        if (!currentUser.TryGetClientId(out var actorClientId))
+        {
+            return Result.Failure<AccountHoldResponse>(DomainError.Unauthorized(
+                "Auth.Unauthenticated",
+                "Authentication is required."));
+        }
+
+        if (!await clientsApi.IsActiveClientAsync(actorClientId, cancellationToken))
+        {
+            return Result.Failure<AccountHoldResponse>(DomainError.Forbidden(
+                "Clients.Inactive",
+                "Actor client account is not active."));
+        }
+
         var now = dateTimeProvider.UtcNow;
+        await using var tx = await unitOfWork.BeginTransactionAsync(cancellationToken);
+
         var result = await accountRepository.CaptureHoldAtomicAsync(accountId, holdId, now, cancellationToken);
         if (result.IsFailure)
         {
+            await tx.RollbackAsync(cancellationToken);
             return Result.Failure<AccountHoldResponse>(result.Error);
         }
 
@@ -115,6 +153,7 @@ public sealed partial class AccountHoldsService(
                 hold.Reason),
             cancellationToken);
         await accountRepository.SaveChangesAsync(cancellationToken);
+        await tx.CommitAsync(cancellationToken);
 
         LogHoldChanged(logger, hold.Id, account.Id, "Captured", hold.Amount);
         return Result.Success(MapToResponse(hold));
@@ -125,10 +164,27 @@ public sealed partial class AccountHoldsService(
         Guid holdId,
         CancellationToken cancellationToken = default)
     {
+        if (!currentUser.TryGetClientId(out var actorClientId))
+        {
+            return Result.Failure<AccountHoldResponse>(DomainError.Unauthorized(
+                "Auth.Unauthenticated",
+                "Authentication is required."));
+        }
+
+        if (!await clientsApi.IsActiveClientAsync(actorClientId, cancellationToken))
+        {
+            return Result.Failure<AccountHoldResponse>(DomainError.Forbidden(
+                "Clients.Inactive",
+                "Actor client account is not active."));
+        }
+
         var now = dateTimeProvider.UtcNow;
+        await using var tx = await unitOfWork.BeginTransactionAsync(cancellationToken);
+
         var result = await accountRepository.ReleaseHoldAtomicAsync(accountId, holdId, now, cancellationToken);
         if (result.IsFailure)
         {
+            await tx.RollbackAsync(cancellationToken);
             return Result.Failure<AccountHoldResponse>(result.Error);
         }
 
@@ -147,6 +203,7 @@ public sealed partial class AccountHoldsService(
                 hold.Reason),
             cancellationToken);
         await accountRepository.SaveChangesAsync(cancellationToken);
+        await tx.CommitAsync(cancellationToken);
 
         LogHoldChanged(logger, hold.Id, account.Id, "Released", hold.Amount);
         return Result.Success(MapToResponse(hold));

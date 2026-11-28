@@ -34,8 +34,8 @@ public sealed partial class AuthService(
                 "Password must be at least 8 characters long."));
         }
 
-        var normalizedEmail = request.Email.Trim().ToLowerInvariant();
-        var normalizedTaxId = request.TaxId.Trim();
+        var normalizedEmail = request.Email?.Trim().ToLowerInvariant() ?? string.Empty;
+        var normalizedTaxId = request.TaxId?.Trim() ?? string.Empty;
 
         if (await clientRepository.ExistsByEmailOrTaxIdAsync(normalizedEmail, normalizedTaxId, cancellationToken))
         {
@@ -148,36 +148,39 @@ public sealed partial class AuthService(
         }
 
         var hash = refreshTokenGenerator.HashToken(request.RefreshToken.Trim());
-        var session = await sessionRepository.GetByRefreshTokenHashAsync(hash, cancellationToken);
         var now = dateTimeProvider.UtcNow;
-        if (session is null || !session.IsActive(now))
+        var refreshDays = Math.Clamp(jwtOptions.Value.RefreshTokenExpirationDays, 1, 90);
+        var nextRawToken = refreshTokenGenerator.GenerateToken();
+        var nextHash = refreshTokenGenerator.HashToken(nextRawToken);
+
+        var rotation = await sessionRepository.RotateSessionAtomicAsync(
+            hash,
+            nextHash,
+            now,
+            now.AddDays(refreshDays),
+            cancellationToken);
+
+        switch (rotation.Status)
         {
-            return Result.Failure<AuthResponse>(DomainError.Unauthorized(
-                "Auth.InvalidRefreshToken",
-                "Refresh token is invalid or expired."));
+            case SessionRotationStatus.Reused:
+                LogRefreshTokenReuseDetected(logger, rotation.Client?.Id);
+                return Result.Failure<AuthResponse>(DomainError.Unauthorized(
+                    "Auth.RefreshTokenReused",
+                    "Refresh token reuse detected; all active sessions have been revoked."));
+
+            case SessionRotationStatus.ClientBlocked:
+                return Result.Failure<AuthResponse>(DomainError.Unauthorized(
+                    "Auth.ClientBlocked",
+                    "Client account is blocked."));
+
+            case SessionRotationStatus.Rotated when rotation.Client is not null:
+                return Result.Success(BuildAuthResponse(rotation.Client, nextRawToken));
+
+            default:
+                return Result.Failure<AuthResponse>(DomainError.Unauthorized(
+                    "Auth.InvalidRefreshToken",
+                    "Refresh token is invalid or expired."));
         }
-
-        var client = await clientRepository.GetByIdAsNoTrackingAsync(session.ClientId, cancellationToken);
-        if (client is null || client.Status == ClientStatus.Blocked)
-        {
-            session.Revoke(now);
-            await sessionRepository.SaveChangesAsync(cancellationToken);
-            return Result.Failure<AuthResponse>(DomainError.Unauthorized(
-                "Auth.ClientBlocked",
-                "Client account is blocked."));
-        }
-
-        session.Revoke(now);
-        var (nextRawToken, nextSessionResult) = CreateSession(client.Id, now);
-        if (nextSessionResult.IsFailure)
-        {
-            return Result.Failure<AuthResponse>(nextSessionResult.Error);
-        }
-
-        await sessionRepository.AddAsync(nextSessionResult.Value, cancellationToken);
-        await sessionRepository.SaveChangesAsync(cancellationToken);
-
-        return Result.Success(BuildAuthResponse(client, nextRawToken));
     }
 
     public async Task<Result> LogoutAsync(
@@ -282,4 +285,7 @@ public sealed partial class AuthService(
 
     [LoggerMessage(EventId = 2003, Level = LogLevel.Warning, Message = "Blocked client {ClientId} attempted to log in")]
     private static partial void LogBlockedLoginAttempt(ILogger logger, Guid clientId);
+
+    [LoggerMessage(EventId = 2007, Level = LogLevel.Warning, Message = "Refresh token reuse detected for client {ClientId}; all sessions revoked")]
+    private static partial void LogRefreshTokenReuseDetected(ILogger logger, Guid? clientId);
 }

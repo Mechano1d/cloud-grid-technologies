@@ -119,6 +119,13 @@ public sealed class PaymentTemplatesService(
                 "Authentication is required."));
         }
 
+        if (!await clientsApi.IsActiveClientAsync(clientId, cancellationToken))
+        {
+            return Result.Failure(DomainError.Forbidden(
+                "Clients.Inactive",
+                "Client account is not active."));
+        }
+
         var template = await templateRepository.GetByIdAsync(templateId, cancellationToken);
         if (template is null)
         {

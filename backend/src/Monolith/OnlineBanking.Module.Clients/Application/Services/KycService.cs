@@ -3,6 +3,7 @@ using OnlineBanking.Infrastructure.Auth;
 using OnlineBanking.Module.Clients.Application.Abstractions;
 using OnlineBanking.Module.Clients.Application.Dtos;
 using OnlineBanking.Module.Clients.Domain;
+using OnlineBanking.Shared.Contracts;
 using OnlineBanking.Shared.Events;
 using OnlineBanking.Shared.Results;
 using OnlineBanking.Shared.Time;
@@ -13,6 +14,7 @@ public sealed partial class KycService(
     IClientRepository clientRepository,
     IClientKycRepository kycRepository,
     IIntegrationEventOutbox outbox,
+    IUnitOfWork unitOfWork,
     ICorrelationContext correlationContext,
     ICurrentUser currentUser,
     IDateTimeProvider dateTimeProvider,
@@ -108,9 +110,19 @@ public sealed partial class KycService(
                 "Authentication is required."));
         }
 
-        var document = await kycRepository.GetByIdAsync(documentId, cancellationToken);
+        if (!await clientRepository.IsActiveAsync(reviewerId, cancellationToken))
+        {
+            return Result.Failure<KycDocumentResponse>(DomainError.Forbidden(
+                "Clients.Inactive",
+                "Actor client account is not active."));
+        }
+
+        await using var tx = await unitOfWork.BeginTransactionAsync(cancellationToken);
+
+        var document = await kycRepository.GetByIdForUpdateAsync(documentId, cancellationToken);
         if (document is null)
         {
+            await tx.RollbackAsync(cancellationToken);
             return Result.Failure<KycDocumentResponse>(DomainError.NotFound(
                 "Clients.KycNotFound",
                 "KYC document was not found."));
@@ -119,6 +131,7 @@ public sealed partial class KycService(
         var client = await clientRepository.GetByIdAsync(document.ClientId, cancellationToken);
         if (client is null)
         {
+            await tx.RollbackAsync(cancellationToken);
             return Result.Failure<KycDocumentResponse>(DomainError.NotFound(
                 "Clients.NotFound",
                 "Client was not found."));
@@ -131,10 +144,16 @@ public sealed partial class KycService(
 
         if (reviewResult.IsFailure)
         {
+            await tx.RollbackAsync(cancellationToken);
             return Result.Failure<KycDocumentResponse>(reviewResult.Error);
         }
 
-        client.ApplyKycDecision(request.Approved, now);
+        var decisionResult = client.ApplyKycDecision(request.Approved, now);
+        if (decisionResult.IsFailure)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return Result.Failure<KycDocumentResponse>(decisionResult.Error);
+        }
 
         await outbox.EnqueueAsync(
             new ClientKycReviewedEvent(
@@ -148,8 +167,9 @@ public sealed partial class KycService(
             cancellationToken);
 
         await kycRepository.SaveChangesAsync(cancellationToken);
-        LogKycReviewed(logger, document.Id, client.Id, document.Status, reviewerId);
+        await tx.CommitAsync(cancellationToken);
 
+        LogKycReviewed(logger, document.Id, client.Id, document.Status, reviewerId);
         return Result.Success(MapToResponse(document));
     }
 

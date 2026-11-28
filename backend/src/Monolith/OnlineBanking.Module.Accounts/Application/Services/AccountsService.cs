@@ -16,6 +16,7 @@ public sealed partial class AccountsService(
     IBalanceEntryRepository balanceEntryRepository,
     IClientsApi clientsApi,
     IIntegrationEventOutbox outbox,
+    IUnitOfWork unitOfWork,
     ICorrelationContext correlationContext,
     ICurrentUser currentUser,
     IDateTimeProvider dateTimeProvider,
@@ -179,13 +180,16 @@ public sealed partial class AccountsService(
         }
 
         var now = dateTimeProvider.UtcNow;
+        await using var tx = await unitOfWork.BeginTransactionAsync(cancellationToken);
+
         var closeResult = await accountRepository.CloseAccountAtomicAsync(accountId, clientId, now, cancellationToken);
         if (closeResult.IsFailure)
         {
+            await tx.RollbackAsync(cancellationToken);
             return Result.Failure<AccountResponse>(closeResult.Error);
         }
 
-        var closedAccount = closeResult.Value;
+        var (closedAccount, previousStatus) = closeResult.Value;
         await outbox.EnqueueAsync(
             new AccountStatusChangedEvent(
                 Guid.NewGuid(),
@@ -194,11 +198,12 @@ public sealed partial class AccountsService(
                 closedAccount.Id,
                 closedAccount.ClientId,
                 closedAccount.Iban,
-                nameof(AccountStatus.Active),
+                previousStatus.ToString(),
                 closedAccount.Status.ToString(),
                 "Account closed by owner"),
             cancellationToken);
         await accountRepository.SaveChangesAsync(cancellationToken);
+        await tx.CommitAsync(cancellationToken);
 
         LogAccountClosed(logger, accountId, clientId);
         return Result.Success(MapToResponse(closedAccount));
@@ -223,6 +228,8 @@ public sealed partial class AccountsService(
                 "Client account is not active."));
         }
 
+        await using var tx = await unitOfWork.BeginTransactionAsync(cancellationToken);
+
         var freezeResult = await accountRepository.FreezeAccountAtomicAsync(
             accountId,
             actorClientId,
@@ -232,6 +239,7 @@ public sealed partial class AccountsService(
 
         if (freezeResult.IsFailure)
         {
+            await tx.RollbackAsync(cancellationToken);
             return Result.Failure<AccountResponse>(freezeResult.Error);
         }
 
@@ -249,6 +257,7 @@ public sealed partial class AccountsService(
                 frozenAccount.FrozenReason),
             cancellationToken);
         await accountRepository.SaveChangesAsync(cancellationToken);
+        await tx.CommitAsync(cancellationToken);
 
         LogAccountFrozen(logger, accountId, actorClientId);
         return Result.Success(MapToResponse(frozenAccount));
@@ -272,6 +281,8 @@ public sealed partial class AccountsService(
                 "Client account is not active."));
         }
 
+        await using var tx = await unitOfWork.BeginTransactionAsync(cancellationToken);
+
         var unfreezeResult = await accountRepository.UnfreezeAccountAtomicAsync(
             accountId,
             actorClientId,
@@ -280,6 +291,7 @@ public sealed partial class AccountsService(
 
         if (unfreezeResult.IsFailure)
         {
+            await tx.RollbackAsync(cancellationToken);
             return Result.Failure<AccountResponse>(unfreezeResult.Error);
         }
 
@@ -297,6 +309,7 @@ public sealed partial class AccountsService(
                 "Account unfrozen"),
             cancellationToken);
         await accountRepository.SaveChangesAsync(cancellationToken);
+        await tx.CommitAsync(cancellationToken);
 
         LogAccountUnfrozen(logger, accountId, actorClientId);
         return Result.Success(MapToResponse(account));
@@ -348,7 +361,8 @@ public sealed partial class AccountsService(
                 "Authentication is required."));
         }
 
-        if (!await clientsApi.IsActiveClientAsync(actorClientId, cancellationToken))
+        var actorStatus = await clientsApi.GetClientStatusAsync(actorClientId, cancellationToken);
+        if (actorStatus is not { IsActive: true })
         {
             return Result.Failure<AccountLimitResponse>(DomainError.Forbidden(
                 "Clients.Inactive",
@@ -370,7 +384,16 @@ public sealed partial class AccountsService(
                 "You do not own this account."));
         }
 
-        var ownerStatus = await clientsApi.GetClientStatusAsync(account.ClientId, cancellationToken);
+        if (account.Status == AccountStatus.Closed)
+        {
+            return Result.Failure<AccountLimitResponse>(DomainError.Conflict(
+                "Accounts.AlreadyClosed",
+                "Cannot update limits for a closed account."));
+        }
+
+        var ownerStatus = account.ClientId == actorClientId
+            ? actorStatus
+            : await clientsApi.GetClientStatusAsync(account.ClientId, cancellationToken);
         var isKycVerified = ownerStatus?.IsKycVerified == true;
         var now = dateTimeProvider.UtcNow;
 
@@ -392,9 +415,35 @@ public sealed partial class AccountsService(
         if (isNew)
         {
             await limitRepository.AddAsync(limit, cancellationToken);
+            if (!await limitRepository.TrySaveChangesAsync(cancellationToken))
+            {
+                limit = await limitRepository.GetByAccountIdAsync(accountId, cancellationToken);
+                if (limit is null)
+                {
+                    return Result.Failure<AccountLimitResponse>(DomainError.Conflict(
+                        "Accounts.LimitConflict",
+                        "Unable to update account limits due to concurrent update."));
+                }
+
+                var retryResult = limit.Update(
+                    request.SingleTransferLimit,
+                    request.DailyTransferLimit,
+                    isKycVerified,
+                    now);
+
+                if (retryResult.IsFailure)
+                {
+                    return Result.Failure<AccountLimitResponse>(retryResult.Error);
+                }
+
+                await limitRepository.SaveChangesAsync(cancellationToken);
+            }
+        }
+        else
+        {
+            await limitRepository.SaveChangesAsync(cancellationToken);
         }
 
-        await limitRepository.SaveChangesAsync(cancellationToken);
         return Result.Success(MapLimitResponse(limit, isKycVerified));
     }
 

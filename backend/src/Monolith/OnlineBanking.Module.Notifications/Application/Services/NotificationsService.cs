@@ -2,6 +2,7 @@ using OnlineBanking.Infrastructure.Auth;
 using OnlineBanking.Module.Notifications.Application.Abstractions;
 using OnlineBanking.Module.Notifications.Application.Dtos;
 using OnlineBanking.Module.Notifications.Domain;
+using OnlineBanking.Shared.Contracts;
 using OnlineBanking.Shared.Results;
 using OnlineBanking.Shared.Time;
 
@@ -9,6 +10,7 @@ namespace OnlineBanking.Module.Notifications.Application.Services;
 
 public sealed class NotificationsService(
     INotificationRepository notificationRepository,
+    IClientsApi clientsApi,
     ICurrentUser currentUser,
     IDateTimeProvider dateTimeProvider)
 {
@@ -71,6 +73,13 @@ public sealed class NotificationsService(
                 "Authentication is required."));
         }
 
+        if (!await clientsApi.IsActiveClientAsync(clientId, cancellationToken))
+        {
+            return Result.Failure<NotificationLogResponse>(DomainError.Forbidden(
+                "Clients.Inactive",
+                "Client account is not active."));
+        }
+
         var log = await notificationRepository.GetLogByIdAsync(notificationId, cancellationToken);
         if (log is null)
         {
@@ -84,6 +93,13 @@ public sealed class NotificationsService(
             return Result.Failure<NotificationLogResponse>(DomainError.Forbidden(
                 "Notifications.Forbidden",
                 "You do not have access to this notification."));
+        }
+
+        if (log.Status != NotificationStatus.Sent)
+        {
+            return Result.Failure<NotificationLogResponse>(DomainError.Conflict(
+                "Notifications.NotReadable",
+                "Only sent notifications can be marked as read."));
         }
 
         log.MarkRead(dateTimeProvider.UtcNow);
@@ -119,6 +135,13 @@ public sealed class NotificationsService(
                 "Authentication is required."));
         }
 
+        if (!await clientsApi.IsActiveClientAsync(clientId, cancellationToken))
+        {
+            return Result.Failure<NotificationPreferenceResponse>(DomainError.Forbidden(
+                "Clients.Inactive",
+                "Client account is not active."));
+        }
+
         var now = dateTimeProvider.UtcNow;
         var pref = await notificationRepository.GetPreferenceByClientIdAsync(clientId, cancellationToken);
         var isNew = pref is null;
@@ -140,9 +163,37 @@ public sealed class NotificationsService(
         if (isNew)
         {
             await notificationRepository.AddPreferenceAsync(pref, cancellationToken);
+            if (!await notificationRepository.TrySaveChangesAsync(cancellationToken))
+            {
+                pref = await notificationRepository.GetPreferenceByClientIdAsync(clientId, cancellationToken);
+                if (pref is null)
+                {
+                    return Result.Failure<NotificationPreferenceResponse>(DomainError.Conflict(
+                        "Notifications.PreferenceConflict",
+                        "Unable to update notification preferences due to concurrent update."));
+                }
+
+                var retryResult = pref.UpdatePreferences(
+                    request.EmailEnabled,
+                    request.SmsEnabled,
+                    request.PushEnabled,
+                    request.InAppEnabled,
+                    request.MinAmountThreshold,
+                    now);
+
+                if (retryResult.IsFailure)
+                {
+                    return Result.Failure<NotificationPreferenceResponse>(retryResult.Error);
+                }
+
+                await notificationRepository.SaveChangesAsync(cancellationToken);
+            }
+        }
+        else
+        {
+            await notificationRepository.SaveChangesAsync(cancellationToken);
         }
 
-        await notificationRepository.SaveChangesAsync(cancellationToken);
         return Result.Success(MapPreference(pref));
     }
 
