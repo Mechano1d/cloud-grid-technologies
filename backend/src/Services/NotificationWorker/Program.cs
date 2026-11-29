@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using OnlineBanking.Infrastructure.Messaging;
+using OnlineBanking.Infrastructure.Observability;
 using OnlineBanking.NotificationWorker.Data;
 using OnlineBanking.NotificationWorker.Messaging;
 using OnlineBanking.NotificationWorker.Services;
@@ -30,6 +31,8 @@ if (args.Contains("--healthcheck", StringComparer.OrdinalIgnoreCase))
 
 var builder = WebApplication.CreateBuilder(args);
 
+builder.AddBankingObservability("online-banking-notification-worker");
+
 if (builder.Environment.IsProduction() && builder.Configuration.GetValue<bool>("RabbitMq:Enabled"))
 {
     var rabbitUser = builder.Configuration["RabbitMq:UserName"];
@@ -54,7 +57,15 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<RabbitMqNotificati
 
 var app = builder.Build();
 
-app.MapGet("/health", async (
+app.MapGet("/health/live", (IDateTimeProvider dateTimeProvider) =>
+    Results.Ok(new
+    {
+        status = "Healthy",
+        service = "online-banking-notification-worker",
+        timestampUtc = dateTimeProvider.UtcNow
+    }));
+
+var readinessHandler = async (
     NotificationsWorkerDbContext dbContext,
     IRabbitMqHealthChecker rabbitMqHealthChecker,
     RabbitMqNotificationConsumer consumer,
@@ -104,7 +115,11 @@ app.MapGet("/health", async (
     return overallHealthy
         ? Results.Ok(payload)
         : Results.Json(payload, statusCode: StatusCodes.Status503ServiceUnavailable);
-});
+};
+
+app.MapGet("/health", readinessHandler);
+app.MapGet("/health/ready", readinessHandler);
+app.MapBankingMetrics();
 
 app.Run();
 return 0;

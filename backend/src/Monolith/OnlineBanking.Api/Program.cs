@@ -7,6 +7,7 @@ using OnlineBanking.Api.Messaging;
 using OnlineBanking.Infrastructure;
 using OnlineBanking.Infrastructure.Auth;
 using OnlineBanking.Infrastructure.Http;
+using OnlineBanking.Infrastructure.Observability;
 using OnlineBanking.Module.Accounts;
 using OnlineBanking.Module.Clients;
 using OnlineBanking.Module.Notifications;
@@ -40,6 +41,7 @@ if (args.Contains("--healthcheck", StringComparer.OrdinalIgnoreCase))
 
 var builder = WebApplication.CreateBuilder(args);
 
+builder.AddBankingObservability("online-banking-monolith");
 builder.Services.AddInfrastructure(builder.Configuration);
 builder.Services.AddPersistence(builder.Configuration);
 builder.Services.AddClientsModule();
@@ -189,6 +191,7 @@ app.UseCors("Frontend");
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();
+app.MapBankingMetrics();
 
 app.Run();
 return 0;

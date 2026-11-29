@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using OnlineBanking.Infrastructure.Messaging;
+using OnlineBanking.Infrastructure.Observability;
 using OnlineBanking.ServiceChassis.Persistence;
 using OnlineBanking.Shared.Events;
 using OnlineBanking.Shared.Time;
@@ -16,7 +17,8 @@ public sealed partial class ServiceOutboxBatchProcessor<TDbContext>(
     IRabbitMqEventPublisher publisher,
     IOptions<RabbitMqOptions> rabbitMqOptions,
     IDateTimeProvider dateTimeProvider,
-    ILogger<ServiceOutboxBatchProcessor<TDbContext>> logger)
+    ILogger<ServiceOutboxBatchProcessor<TDbContext>> logger,
+    BankingMetrics? metrics = null)
     where TDbContext : DbContext, IOutboxDbContext
 {
     public async Task<int> ProcessBatchAsync(int batchSize, CancellationToken cancellationToken = default)
@@ -70,6 +72,7 @@ public sealed partial class ServiceOutboxBatchProcessor<TDbContext>(
                     cancellationToken);
 
                 message.MarkProcessed(dateTimeProvider.UtcNow);
+                metrics?.RecordOutboxPublished(message.EventType);
                 processedCount++;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -139,7 +142,9 @@ public sealed partial class ServiceOutboxBatchProcessor<TDbContext>(
 
     private void LogFailure(ServiceOutboxMessage message, Exception ex)
     {
-        if (message.DeadLetteredAtUtc is not null)
+        var deadLettered = message.DeadLetteredAtUtc is not null;
+        metrics?.RecordOutboxFailed(message.EventType, deadLettered);
+        if (deadLettered)
         {
             LogMessageDeadLettered(logger, ex, message.Id, message.EventType, message.RetryCount);
         }

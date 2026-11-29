@@ -219,6 +219,7 @@ public sealed class TemplatesAggregatesAndNotificationsTests(BankingApiFactory f
                 minAmountThreshold = 0m
             });
         Assert.Equal(HttpStatusCode.OK, enableInApp.StatusCode);
+        workerDb.ChangeTracker.Clear();
 
         var sentEvent = new PaymentFailedEvent(
             Guid.NewGuid(),

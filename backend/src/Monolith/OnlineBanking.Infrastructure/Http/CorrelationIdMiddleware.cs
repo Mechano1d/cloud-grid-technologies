@@ -1,5 +1,8 @@
+using System.Diagnostics;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using OnlineBanking.Infrastructure.Observability;
 using OnlineBanking.Shared.Events;
 
 namespace OnlineBanking.Infrastructure.Http;
@@ -25,7 +28,18 @@ public sealed class CorrelationIdMiddleware(
             return Task.CompletedTask;
         });
 
-        using (logger.BeginScope(new Dictionary<string, object> { ["CorrelationId"] = correlationId }))
+        var activityTraceId = Activity.Current?.TraceId;
+        var traceId = activityTraceId is { } id && id != default
+            ? id.ToHexString()
+            : context.TraceIdentifier;
+        var serviceName = context.RequestServices?.GetService<ServiceIdentity>()?.ServiceName ?? "online-banking";
+
+        using (logger.BeginScope(new Dictionary<string, object>
+        {
+            ["CorrelationId"] = correlationId,
+            ["TraceId"] = traceId,
+            ["ServiceName"] = serviceName
+        }))
         {
             await next(context);
         }

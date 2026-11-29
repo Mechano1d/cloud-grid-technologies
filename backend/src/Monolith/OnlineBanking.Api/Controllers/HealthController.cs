@@ -16,7 +16,23 @@ public sealed partial class HealthController(
     ILogger<HealthController> logger) : ControllerBase
 {
     [HttpGet]
-    public async Task<IActionResult> GetHealth(CancellationToken cancellationToken)
+    public Task<IActionResult> GetHealth(CancellationToken cancellationToken) =>
+        GetReadinessAsync(cancellationToken);
+
+    [HttpGet("ready")]
+    public Task<IActionResult> GetReadiness(CancellationToken cancellationToken) =>
+        GetReadinessAsync(cancellationToken);
+
+    [HttpGet("live")]
+    public IActionResult GetLiveness() =>
+        Ok(new
+        {
+            status = "Healthy",
+            service = "online-banking-monolith",
+            timestampUtc = dateTimeProvider.UtcNow
+        });
+
+    private async Task<IActionResult> GetReadinessAsync(CancellationToken cancellationToken)
     {
         var dbTask = CheckDatabaseAsync(cancellationToken);
         var rabbitTask = rabbitMqHealthChecker.CheckAsync(cancellationToken);

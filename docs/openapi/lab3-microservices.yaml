@@ -1,12 +1,13 @@
 openapi: 3.0.3
 info:
-  title: Online Banking System — Lab 3 Microservices API
-  version: 3.0.0
+  title: Online Banking System — Lab 3/4 Microservices API
+  version: 3.1.0
   description: >
-    API contract for Lab 3 (Microservices Extraction & Monolith Comparison).
+    API contract for Lab 3 (Microservices Extraction) and Lab 4 (Observability & Kubernetes Probes).
     Preserves 100% public route and payload parity with lab2-monolith.yaml behind the nginx API Gateway
-    (/api/v1/*), and documents internal service-to-service endpoints (/internal/*) protected by
-    X-Internal-Api-Key and blocked at the public API Gateway (HTTP 403).
+    (/api/v1/*), documents pod health probes (/health/live, /health/ready), and documents internal
+    endpoints (/internal/* protected by X-Internal-Api-Key and /metrics Prometheus scraping), both
+    blocked at the public API Gateway (HTTP 403).
 servers:
   - url: http://localhost:8080
     description: Local Microservices API Gateway (nginx)
@@ -98,6 +99,49 @@ paths:
                 $ref: "#/components/schemas/HealthResponse"
         "503":
           description: Unhealthy dependency
+
+  /health/live:
+    get:
+      tags: [System]
+      x-upstream-service: per-service-pod
+      summary: Kubernetes liveness probe (direct on service port; no external DB/RabbitMQ dependencies)
+      responses:
+        "200":
+          description: Process alive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LivenessResponse"
+
+  /health/ready:
+    get:
+      tags: [System]
+      x-upstream-service: per-service-pod
+      summary: Kubernetes readiness probe (direct on service port; checks PostgreSQL, RabbitMQ, and consumer for notification-service/worker)
+      responses:
+        "200":
+          description: Ready to accept traffic
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+        "503":
+          description: Dependency not ready
+
+  /metrics:
+    get:
+      tags: [System]
+      x-upstream-service: per-service-pod
+      summary: Prometheus OpenMetrics scrape endpoint (internal cluster/app_net only; blocked at public Gateway with 403)
+      responses:
+        "200":
+          description: Prometheus text exposition metrics
+          content:
+            text/plain:
+              schema:
+                type: string
+        "403":
+          description: Blocked at public nginx API Gateway
 
   /api/v1/auth/register:
     post:
@@ -1097,6 +1141,18 @@ components:
             type: object
 
   schemas:
+    LivenessResponse:
+      type: object
+      required: [status, service, timestampUtc]
+      properties:
+        status:
+          type: string
+        service:
+          type: string
+        timestampUtc:
+          type: string
+          format: date-time
+
     HealthResponse:
       type: object
       required: [status, service, timestampUtc, checks]
