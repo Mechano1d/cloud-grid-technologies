@@ -44,22 +44,29 @@ Core domain: **Clients + Accounts + Transfers**, extended with **Notifications**
 │   │   │   ├── OnlineBanking.Module.Transactions/
 │   │   │   └── OnlineBanking.Module.Notifications/
 │   │   └── Services/                     # Lab 2+ workers & Lab 3+ microservices
-│   │       └── NotificationWorker/       # Idempotent RabbitMQ consumer & DLQ handler
+│   │       ├── OnlineBanking.ServiceChassis/ # Shared internal auth, HTTP resilience, Outbox & hosting defaults
+│   │       ├── ClientService/            # Clients, JWT/refresh sessions, KYC, status audit + Outbox
+│   │       ├── AccountService/           # Accounts, IBAN, balances, holds, limits, ledger, idempotent transfer + Outbox
+│   │       ├── TransactionService/       # Distributed transfer orchestration, categories, templates, aggregates + Outbox
+│   │       ├── NotificationService/      # REST inbox/preferences API + idempotent RabbitMQ DLQ consumer
+│   │       └── NotificationWorker/       # Lab 2 Monolith stack RabbitMQ consumer
 │   └── tests/
-│       ├── OnlineBanking.UnitTests/      # Domain + NetArchTest boundary tests
-│       └── OnlineBanking.IntegrationTests/ # WebApplicationFactory + Testcontainers PostgreSQL
+│       ├── OnlineBanking.UnitTests/      # Domain, NetArchTest (monolith + microservices), orchestration & outbox tests
+│       └── OnlineBanking.IntegrationTests/ # Testcontainers PostgreSQL + RabbitMQ (monolith + microservices E2E)
 ├── frontend/                             # R2: Web UI client
 ├── load-tests/                           # R2: k6 / Locust benchmark scripts & results
-├── gateway/                              # R4: nginx reverse proxy / API Gateway
+├── gateway/                              # R4: nginx reverse proxy / API Gateway (monolith + microservices)
 ├── infra/                                # R3 + R4: Dockerfiles, k8s, terraform, monitoring
 ├── docs/
-│   ├── openapi/                          # Shared API contracts (lab1-monolith.yaml, lab2-monolith.yaml)
-│   ├── architecture/                     # ADRs & specs (001-backend-architecture.md, lab2-domain-spec.md)
-│   ├── database/                         # Idempotent PostgreSQL migration SQL scripts
+│   ├── openapi/                          # Shared API contracts (lab1-monolith.yaml, lab2-monolith.yaml, lab3-microservices.yaml)
+│   ├── architecture/                     # ADRs & specs (001-backend-architecture.md, lab2-domain-spec.md, lab3-microservices-comparison.md)
+│   ├── database/                         # Idempotent PostgreSQL migration SQL scripts (Lab 1–3)
 │   ├── reports/                          # Team lab reports
 │   └── ai-logs/                          # Transparent AI usage logs per role
-├── docker-compose.yml                    # Segmented 6-container Lab 2 stack
-├── docker-compose.debug.yml              # Optional local debug port exposure override
+├── docker-compose.yml                    # Segmented 6-container Lab 2 Monolith stack
+├── docker-compose.debug.yml              # Optional local debug port exposure override (Monolith)
+├── docker-compose.microservices.yml      # Segmented 11-container Lab 3 Microservices stack (resource parity)
+├── docker-compose.microservices.debug.yml # Optional local debug port exposure override (Microservices)
 └── .env.example                          # Environment variable contract
 ```
 
@@ -99,6 +106,37 @@ curl http://localhost:8080/worker-health
 - Lab 2 Domain, 15-Table DB & Event Spec: `docs/architecture/lab2-domain-spec.md`
 - Lab 2 OpenAPI Contract: `docs/openapi/lab2-monolith.yaml`
 - Lab 2 Idempotent SQL DDL: `docs/database/lab2-migrations.sql`
+
+## Quick Start (Lab 3 — Microservices Stack & Monolith Comparison)
+
+Both architectures expose identical `/api/v1/*` routes at `:8080` and enforce identical total CPU/RAM limits (`4.50 CPU / 2176M RAM`). Stop the Monolith stack before starting the Microservices stack (or override `MICROSERVICES_GATEWAY_PORT`).
+
+1. Configure environment variables (`cp .env.example .env`) ensuring `JWT_SECRET_KEY` (>= 32 chars) and `INTERNAL_API_KEY` (>= 16 chars) are set.
+2. Start the 11-container Microservices stack (`gateway`, `frontend`, 4 `.NET 10` microservices, 4 isolated `postgres` DBs, `rabbitmq`):
+
+```bash
+docker compose -f docker-compose.microservices.yml up --build
+```
+
+3. Scale `transaction-service` horizontally behind nginx dynamic DNS resolution:
+
+```bash
+docker compose -f docker-compose.microservices.yml up --build --scale transaction-service=3
+```
+
+4. Verify per-service health checks and confirm external access to `/internal/*` is blocked (`403`):
+
+```bash
+curl http://localhost:8080/health/clients
+curl http://localhost:8080/health/accounts
+curl http://localhost:8080/health/transactions
+curl http://localhost:8080/health/notifications
+curl -i http://localhost:8080/internal/clients/11111111-1111-1111-1111-111111111102/status
+```
+
+- Lab 3 Architecture, Resource Parity & DevEx/OpsEx Comparison: `docs/architecture/lab3-microservices-comparison.md`
+- Lab 3 OpenAPI Contract: `docs/openapi/lab3-microservices.yaml`
+- Lab 3 Idempotent SQL DDL: `docs/database/lab3-{clients,accounts,transactions,notifications}-migrations.sql`
 
 ## Quick Start (Backend — .NET 10 + PostgreSQL)
 

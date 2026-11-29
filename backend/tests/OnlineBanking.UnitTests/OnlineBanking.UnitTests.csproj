@@ -26,6 +26,19 @@
     <ProjectReference Include="..\..\src\Monolith\OnlineBanking.Module.Accounts\OnlineBanking.Module.Accounts.csproj" />
     <ProjectReference Include="..\..\src\Monolith\OnlineBanking.Module.Transactions\OnlineBanking.Module.Transactions.csproj" />
     <ProjectReference Include="..\..\src\Monolith\OnlineBanking.Module.Notifications\OnlineBanking.Module.Notifications.csproj" />
+    <ProjectReference Include="..\..\src\Services\OnlineBanking.ServiceChassis\OnlineBanking.ServiceChassis.csproj" />
+    <ProjectReference Include="..\..\src\Services\ClientService\OnlineBanking.ClientService.csproj">
+      <Aliases>ClientService</Aliases>
+    </ProjectReference>
+    <ProjectReference Include="..\..\src\Services\AccountService\OnlineBanking.AccountService.csproj">
+      <Aliases>AccountService</Aliases>
+    </ProjectReference>
+    <ProjectReference Include="..\..\src\Services\TransactionService\OnlineBanking.TransactionService.csproj">
+      <Aliases>TransactionService</Aliases>
+    </ProjectReference>
+    <ProjectReference Include="..\..\src\Services\NotificationService\OnlineBanking.NotificationService.csproj">
+      <Aliases>NotificationService</Aliases>
+    </ProjectReference>
     <ProjectReference Include="..\..\src\Services\NotificationWorker\OnlineBanking.NotificationWorker.csproj">
       <Aliases>NotificationWorker</Aliases>
     </ProjectReference>

@@ -1,0 +1,1793 @@
+openapi: 3.0.3
+info:
+  title: Online Banking System — Lab 3 Microservices API
+  version: 3.0.0
+  description: >
+    API contract for Lab 3 (Microservices Extraction & Monolith Comparison).
+    Preserves 100% public route and payload parity with lab2-monolith.yaml behind the nginx API Gateway
+    (/api/v1/*), and documents internal service-to-service endpoints (/internal/*) protected by
+    X-Internal-Api-Key and blocked at the public API Gateway (HTTP 403).
+servers:
+  - url: http://localhost:8080
+    description: Local Microservices API Gateway (nginx)
+
+tags:
+  - name: System
+  - name: Auth
+  - name: Clients
+  - name: Accounts
+  - name: Transactions
+  - name: Notifications
+  - name: InternalClients
+    description: Internal service-to-service API on client-service (blocked at Gateway with 403)
+  - name: InternalAccounts
+    description: Internal service-to-service API on account-service (blocked at Gateway with 403)
+
+paths:
+  /health:
+    get:
+      tags: [System]
+      x-upstream-service: client-service
+      summary: Gateway default health check (client-service PostgreSQL + RabbitMQ)
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+        "503":
+          description: Unhealthy dependency
+
+  /health/clients:
+    get:
+      tags: [System]
+      x-upstream-service: client-service
+      summary: ClientService health check (clients PostgreSQL + RabbitMQ)
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+        "503":
+          description: Unhealthy dependency
+
+  /health/accounts:
+    get:
+      tags: [System]
+      x-upstream-service: account-service
+      summary: AccountService health check (accounts PostgreSQL + RabbitMQ)
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+        "503":
+          description: Unhealthy dependency
+
+  /health/transactions:
+    get:
+      tags: [System]
+      x-upstream-service: transaction-service
+      summary: TransactionService health check (transactions PostgreSQL + RabbitMQ)
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+        "503":
+          description: Unhealthy dependency
+
+  /health/notifications:
+    get:
+      tags: [System]
+      x-upstream-service: notification-service
+      summary: NotificationService health check (notifications PostgreSQL + RabbitMQ consumer)
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+        "503":
+          description: Unhealthy dependency
+
+  /api/v1/auth/register:
+    post:
+      tags: [Auth]
+      x-upstream-service: client-service
+      summary: Register a new client and open a refresh session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterRequest"
+      responses:
+        "201":
+          description: Registered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "400":
+          $ref: "#/components/responses/ProblemError"
+        "409":
+          $ref: "#/components/responses/ProblemError"
+
+  /api/v1/auth/login:
+    post:
+      tags: [Auth]
+      x-upstream-service: client-service
+      summary: Authenticate client or admin and create a refresh session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: Authenticated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "401":
+          $ref: "#/components/responses/ProblemError"
+
+  /api/v1/auth/refresh:
+    post:
+      tags: [Auth]
+      x-upstream-service: client-service
+      summary: Rotate refresh token and issue a fresh JWT access token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshTokenRequest"
+      responses:
+        "200":
+          description: Refreshed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "401":
+          $ref: "#/components/responses/ProblemError"
+
+  /api/v1/auth/logout:
+    post:
+      tags: [Auth]
+      x-upstream-service: client-service
+      summary: Revoke a single refresh session
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshTokenRequest"
+      responses:
+        "204":
+          description: Session revoked
+        "401":
+          $ref: "#/components/responses/ProblemError"
+
+  /api/v1/auth/logout-all:
+    post:
+      tags: [Auth]
+      x-upstream-service: client-service
+      summary: Revoke all active refresh sessions of the current client
+      security:
+        - bearerAuth: []
+      responses:
+        "204":
+          description: All sessions revoked
+
+  /api/v1/auth/sessions:
+    get:
+      tags: [Auth]
+      x-upstream-service: client-service
+      summary: List sessions of the current authenticated client
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Active and recent sessions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ClientSessionResponse"
+
+  /api/v1/clients/me:
+    get:
+      tags: [Clients]
+      x-upstream-service: client-service
+      summary: Get current authenticated client profile
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Client profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClientResponse"
+
+  /api/v1/clients:
+    get:
+      tags: [Clients]
+      x-upstream-service: client-service
+      summary: List all clients (Admin)
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Client list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ClientResponse"
+
+  /api/v1/clients/{clientId}/status:
+    patch:
+      tags: [Clients]
+      x-upstream-service: client-service
+      summary: Update client status and record audit trail (Admin)
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ClientId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateClientStatusRequest"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClientResponse"
+
+  /api/v1/clients/{clientId}/status-history:
+    get:
+      tags: [Clients]
+      x-upstream-service: client-service
+      summary: Get client status audit history (Admin)
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ClientId"
+      responses:
+        "200":
+          description: Status history entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ClientStatusHistoryResponse"
+
+  /api/v1/clients/me/kyc:
+    post:
+      tags: [Clients]
+      x-upstream-service: client-service
+      summary: Submit a KYC verification document
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SubmitKycRequest"
+      responses:
+        "201":
+          description: Submitted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KycDocumentResponse"
+    get:
+      tags: [Clients]
+      x-upstream-service: client-service
+      summary: List my submitted KYC documents
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: KYC documents
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/KycDocumentResponse"
+
+  /api/v1/clients/kyc/pending:
+    get:
+      tags: [Clients]
+      x-upstream-service: client-service
+      summary: List pending KYC documents (Admin)
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Pending KYC documents
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/KycDocumentResponse"
+
+  /api/v1/clients/kyc/{documentId}/review:
+    patch:
+      tags: [Clients]
+      x-upstream-service: client-service
+      summary: Approve or reject a pending KYC document (Admin)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: documentId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReviewKycRequest"
+      responses:
+        "200":
+          description: Reviewed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KycDocumentResponse"
+
+  /api/v1/accounts:
+    get:
+      tags: [Accounts]
+      x-upstream-service: account-service
+      summary: List accounts of authenticated client
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Client accounts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/AccountResponse"
+    post:
+      tags: [Accounts]
+      x-upstream-service: account-service
+      summary: Open a new bank account (verifies active client via ClientService)
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OpenAccountRequest"
+      responses:
+        "201":
+          description: Account opened
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountResponse"
+        "503":
+          $ref: "#/components/responses/ProblemError"
+
+  /api/v1/accounts/{accountId}:
+    get:
+      tags: [Accounts]
+      x-upstream-service: account-service
+      summary: Get account by ID
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/AccountId"
+      responses:
+        "200":
+          description: Account
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountResponse"
+
+  /api/v1/accounts/{accountId}/close:
+    post:
+      tags: [Accounts]
+      x-upstream-service: account-service
+      summary: Close account with zero balance and zero blocked amount
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/AccountId"
+      responses:
+        "200":
+          description: Closed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountResponse"
+
+  /api/v1/accounts/{accountId}/freeze:
+    post:
+      tags: [Accounts]
+      x-upstream-service: account-service
+      summary: Freeze an active account
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/AccountId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FreezeAccountRequest"
+      responses:
+        "200":
+          description: Frozen
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountResponse"
+
+  /api/v1/accounts/{accountId}/unfreeze:
+    post:
+      tags: [Accounts]
+      x-upstream-service: account-service
+      summary: Unfreeze a frozen account
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/AccountId"
+      responses:
+        "200":
+          description: Active
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountResponse"
+
+  /api/v1/accounts/{accountId}/limits:
+    get:
+      tags: [Accounts]
+      x-upstream-service: account-service
+      summary: Get account transfer limits
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/AccountId"
+      responses:
+        "200":
+          description: Account limits
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountLimitResponse"
+    put:
+      tags: [Accounts]
+      x-upstream-service: account-service
+      summary: Update account transfer limits within KYC ceiling
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/AccountId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateAccountLimitsRequest"
+      responses:
+        "200":
+          description: Updated limits
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountLimitResponse"
+
+  /api/v1/accounts/{accountId}/holds:
+    post:
+      tags: [Accounts]
+      x-upstream-service: account-service
+      summary: Place a balance hold on an account (Admin)
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/AccountId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlaceHoldRequest"
+      responses:
+        "201":
+          description: Hold placed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountHoldResponse"
+    get:
+      tags: [Accounts]
+      x-upstream-service: account-service
+      summary: List holds for an account
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/AccountId"
+      responses:
+        "200":
+          description: Account holds
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/AccountHoldResponse"
+
+  /api/v1/accounts/{accountId}/holds/{holdId}/capture:
+    post:
+      tags: [Accounts]
+      x-upstream-service: account-service
+      summary: Capture an active hold (Admin)
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/AccountId"
+        - $ref: "#/components/parameters/HoldId"
+      responses:
+        "200":
+          description: Captured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountHoldResponse"
+
+  /api/v1/accounts/{accountId}/holds/{holdId}/release:
+    post:
+      tags: [Accounts]
+      x-upstream-service: account-service
+      summary: Release an active hold (Admin)
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/AccountId"
+        - $ref: "#/components/parameters/HoldId"
+      responses:
+        "200":
+          description: Released
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountHoldResponse"
+
+  /api/v1/accounts/{accountId}/ledger:
+    get:
+      tags: [Accounts]
+      x-upstream-service: account-service
+      summary: Paginated immutable balance ledger for an account
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/AccountId"
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: Balance ledger page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BalanceLedgerPageResponse"
+
+  /api/v1/accounts/{accountId}/aggregates:
+    get:
+      tags: [Transactions]
+      x-upstream-service: transaction-service
+      summary: Get SQL-computed transaction aggregates for an account
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/AccountId"
+        - name: periodMonths
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 24
+            default: 12
+      responses:
+        "200":
+          description: Account aggregates
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountAggregatesResponse"
+
+  /api/v1/transactions/transfers:
+    post:
+      tags: [Transactions]
+      x-upstream-service: transaction-service
+      summary: Execute limit-checked, idempotent distributed transfer via AccountService and Outbox
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          schema:
+            type: string
+            maxLength: 100
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTransferRequest"
+      responses:
+        "201":
+          description: Transfer completed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransactionResponse"
+        "409":
+          $ref: "#/components/responses/ProblemError"
+        "503":
+          $ref: "#/components/responses/ProblemError"
+
+  /api/v1/transactions:
+    get:
+      tags: [Transactions]
+      x-upstream-service: transaction-service
+      summary: List transaction history
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: accountId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: Paginated transactions
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransactionPageResponse"
+
+  /api/v1/transactions/{transactionId}:
+    get:
+      tags: [Transactions]
+      x-upstream-service: transaction-service
+      summary: Get transaction by ID
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: transactionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Transaction details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransactionResponse"
+
+  /api/v1/transactions/categories:
+    get:
+      tags: [Transactions]
+      x-upstream-service: transaction-service
+      summary: List available transaction spending categories
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Categories
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/TransactionCategoryResponse"
+
+  /api/v1/transactions/templates:
+    get:
+      tags: [Transactions]
+      x-upstream-service: transaction-service
+      summary: List payment templates of authenticated client
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Templates
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PaymentTemplateResponse"
+    post:
+      tags: [Transactions]
+      x-upstream-service: transaction-service
+      summary: Create a payment template
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePaymentTemplateRequest"
+      responses:
+        "201":
+          description: Template created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentTemplateResponse"
+
+  /api/v1/transactions/templates/{templateId}:
+    delete:
+      tags: [Transactions]
+      x-upstream-service: transaction-service
+      summary: Delete a saved payment template
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TemplateId"
+      responses:
+        "204":
+          description: Deleted
+
+  /api/v1/transactions/templates/{templateId}/execute:
+    post:
+      tags: [Transactions]
+      x-upstream-service: transaction-service
+      summary: Execute a transfer from a saved payment template
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TemplateId"
+        - name: Idempotency-Key
+          in: header
+          schema:
+            type: string
+            maxLength: 100
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExecutePaymentTemplateRequest"
+      responses:
+        "201":
+          description: Transfer executed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransactionResponse"
+
+  /api/v1/notifications:
+    get:
+      tags: [Notifications]
+      x-upstream-service: notification-service
+      summary: List In-App notification inbox of authenticated client
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: unreadOnly
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: Paginated notifications
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationPageResponse"
+
+  /api/v1/notifications/{notificationId}/read:
+    patch:
+      tags: [Notifications]
+      x-upstream-service: notification-service
+      summary: Mark a notification as read
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: notificationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Marked as read
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationLogResponse"
+
+  /api/v1/notifications/preferences:
+    get:
+      tags: [Notifications]
+      x-upstream-service: notification-service
+      summary: Get notification channel preferences
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Preferences
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationPreferenceResponse"
+    put:
+      tags: [Notifications]
+      x-upstream-service: notification-service
+      summary: Update notification channel preferences
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateNotificationPreferencesRequest"
+      responses:
+        "200":
+          description: Updated preferences
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationPreferenceResponse"
+
+  /internal/clients/{clientId}/status:
+    get:
+      tags: [InternalClients]
+      x-upstream-service: client-service
+      x-gateway-blocked: true
+      summary: Internal client active/KYC snapshot check
+      security:
+        - internalApiKey: []
+      parameters:
+        - $ref: "#/components/parameters/ClientId"
+      responses:
+        "200":
+          description: Client status snapshot
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClientStatusSnapshot"
+        "401":
+          $ref: "#/components/responses/ProblemError"
+        "404":
+          $ref: "#/components/responses/ProblemError"
+
+  /internal/accounts/{accountId}:
+    get:
+      tags: [InternalAccounts]
+      x-upstream-service: account-service
+      x-gateway-blocked: true
+      summary: Internal account summary lookup by ID
+      security:
+        - internalApiKey: []
+      parameters:
+        - $ref: "#/components/parameters/AccountId"
+      responses:
+        "200":
+          description: Account summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountSummaryDto"
+        "401":
+          $ref: "#/components/responses/ProblemError"
+        "404":
+          $ref: "#/components/responses/ProblemError"
+
+  /internal/accounts/by-iban/{iban}:
+    get:
+      tags: [InternalAccounts]
+      x-upstream-service: account-service
+      x-gateway-blocked: true
+      summary: Internal account summary lookup by IBAN
+      security:
+        - internalApiKey: []
+      parameters:
+        - name: iban
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Account summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountSummaryDto"
+        "401":
+          $ref: "#/components/responses/ProblemError"
+        "404":
+          $ref: "#/components/responses/ProblemError"
+
+  /internal/accounts/by-client/{clientId}:
+    get:
+      tags: [InternalAccounts]
+      x-upstream-service: account-service
+      x-gateway-blocked: true
+      summary: Internal list of account IDs belonging to a client
+      security:
+        - internalApiKey: []
+      parameters:
+        - $ref: "#/components/parameters/ClientId"
+      responses:
+        "200":
+          description: Account IDs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: string
+                  format: uuid
+        "401":
+          $ref: "#/components/responses/ProblemError"
+
+  /internal/accounts/transfer:
+    post:
+      tags: [InternalAccounts]
+      x-upstream-service: account-service
+      x-gateway-blocked: true
+      summary: Atomic, TransactionId-idempotent debit and credit execution
+      security:
+        - internalApiKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TransferExecutionRequest"
+      responses:
+        "200":
+          description: Transfer executed (or idempotent replay returned)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransferExecutionResult"
+        "401":
+          $ref: "#/components/responses/ProblemError"
+        "404":
+          $ref: "#/components/responses/ProblemError"
+        "409":
+          $ref: "#/components/responses/ProblemError"
+
+  /internal/accounts/transfers/{transactionId}:
+    get:
+      tags: [InternalAccounts]
+      x-upstream-service: account-service
+      x-gateway-blocked: true
+      summary: Reconcile whether a transfer TransactionId was already committed
+      security:
+        - internalApiKey: []
+      parameters:
+        - name: transactionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Committed transfer result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransferExecutionResult"
+        "401":
+          $ref: "#/components/responses/ProblemError"
+        "404":
+          $ref: "#/components/responses/ProblemError"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    internalApiKey:
+      type: apiKey
+      in: header
+      name: X-Internal-Api-Key
+
+  parameters:
+    ClientId:
+      name: clientId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    AccountId:
+      name: accountId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    HoldId:
+      name: holdId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    TemplateId:
+      name: templateId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Page:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    PageSize:
+      name: pageSize
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+
+  responses:
+    ProblemError:
+      description: RFC 7807 ProblemDetails error
+      content:
+        application/problem+json:
+          schema:
+            type: object
+
+  schemas:
+    HealthResponse:
+      type: object
+      required: [status, service, timestampUtc, checks]
+      properties:
+        status:
+          type: string
+        service:
+          type: string
+        timestampUtc:
+          type: string
+          format: date-time
+        checks:
+          type: object
+          properties:
+            database:
+              type: string
+            rabbitmq:
+              type: string
+
+    ClientStatusSnapshot:
+      type: object
+      required: [clientId, isActive, isKycVerified]
+      properties:
+        clientId:
+          type: string
+          format: uuid
+        isActive:
+          type: boolean
+        isKycVerified:
+          type: boolean
+
+    AccountSummaryDto:
+      type: object
+      required: [id, clientId, iban, currency, balance, blockedAmount, availableBalance, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+        clientId:
+          type: string
+          format: uuid
+        iban:
+          type: string
+        currency:
+          type: string
+        balance:
+          type: number
+        blockedAmount:
+          type: number
+        availableBalance:
+          type: number
+        status:
+          type: string
+
+    TransferExecutionRequest:
+      type: object
+      required: [transactionId, fromAccountId, toAccountId, amount, expectedCurrency]
+      properties:
+        transactionId:
+          type: string
+          format: uuid
+        fromAccountId:
+          type: string
+          format: uuid
+        toAccountId:
+          type: string
+          format: uuid
+        amount:
+          type: number
+        expectedCurrency:
+          type: string
+        feeAmount:
+          type: number
+          default: 0
+
+    TransferExecutionResult:
+      type: object
+      required: [fromAccountId, toAccountId, fromClientId, toClientId, currency, amount, feeAmount]
+      properties:
+        fromAccountId:
+          type: string
+          format: uuid
+        toAccountId:
+          type: string
+          format: uuid
+        fromClientId:
+          type: string
+          format: uuid
+        toClientId:
+          type: string
+          format: uuid
+        currency:
+          type: string
+        amount:
+          type: number
+        feeAmount:
+          type: number
+
+    RegisterRequest:
+      type: object
+      required: [fullName, email, phone, birthDate, taxId, password]
+      properties:
+        fullName:
+          type: string
+        email:
+          type: string
+          format: email
+        phone:
+          type: string
+        birthDate:
+          type: string
+          format: date
+        taxId:
+          type: string
+        password:
+          type: string
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+        password:
+          type: string
+
+    RefreshTokenRequest:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken:
+          type: string
+
+    AuthResponse:
+      type: object
+      required: [accessToken, expiresInSeconds, clientId, role]
+      properties:
+        accessToken:
+          type: string
+        expiresInSeconds:
+          type: integer
+        clientId:
+          type: string
+          format: uuid
+        role:
+          type: string
+        refreshToken:
+          type: string
+        refreshTokenExpiresInSeconds:
+          type: integer
+
+    ClientSessionResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        createdAtUtc:
+          type: string
+          format: date-time
+        expiresAtUtc:
+          type: string
+          format: date-time
+        revokedAtUtc:
+          type: string
+          format: date-time
+          nullable: true
+        isActive:
+          type: boolean
+
+    ClientResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        fullName:
+          type: string
+        email:
+          type: string
+        phone:
+          type: string
+        birthDate:
+          type: string
+          format: date
+        taxId:
+          type: string
+        role:
+          type: string
+        status:
+          type: string
+        kycStatus:
+          type: string
+        createdAtUtc:
+          type: string
+          format: date-time
+
+    UpdateClientStatusRequest:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [Active, Blocked]
+        reason:
+          type: string
+
+    ClientStatusHistoryResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        clientId:
+          type: string
+          format: uuid
+        previousStatus:
+          type: string
+        newStatus:
+          type: string
+        reason:
+          type: string
+          nullable: true
+        changedByClientId:
+          type: string
+          format: uuid
+        changedAtUtc:
+          type: string
+          format: date-time
+
+    SubmitKycRequest:
+      type: object
+      required: [documentType, documentNumber]
+      properties:
+        documentType:
+          type: string
+          enum: [Passport, IdCard, DriverLicense]
+        documentNumber:
+          type: string
+
+    ReviewKycRequest:
+      type: object
+      required: [approved]
+      properties:
+        approved:
+          type: boolean
+        note:
+          type: string
+
+    KycDocumentResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        clientId:
+          type: string
+          format: uuid
+        documentType:
+          type: string
+        documentNumber:
+          type: string
+        status:
+          type: string
+        submittedAtUtc:
+          type: string
+          format: date-time
+        reviewedAtUtc:
+          type: string
+          format: date-time
+          nullable: true
+        reviewedByClientId:
+          type: string
+          format: uuid
+          nullable: true
+        reviewNote:
+          type: string
+          nullable: true
+
+    OpenAccountRequest:
+      type: object
+      properties:
+        currency:
+          type: string
+          enum: [UAH, USD, EUR]
+          default: UAH
+        initialDeposit:
+          type: number
+          default: 0
+        accountType:
+          type: string
+          enum: [Checking, Savings]
+          default: Checking
+
+    FreezeAccountRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+
+    AccountResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        clientId:
+          type: string
+          format: uuid
+        iban:
+          type: string
+        currency:
+          type: string
+        accountType:
+          type: string
+        balance:
+          type: number
+        blockedAmount:
+          type: number
+        availableBalance:
+          type: number
+        status:
+          type: string
+        frozenReason:
+          type: string
+          nullable: true
+        openedAtUtc:
+          type: string
+          format: date-time
+        closedAtUtc:
+          type: string
+          format: date-time
+          nullable: true
+
+    AccountLimitResponse:
+      type: object
+      properties:
+        accountId:
+          type: string
+          format: uuid
+        singleTransferLimit:
+          type: number
+        dailyTransferLimit:
+          type: number
+        maxAllowedSingleLimit:
+          type: number
+        maxAllowedDailyLimit:
+          type: number
+        updatedAtUtc:
+          type: string
+          format: date-time
+
+    UpdateAccountLimitsRequest:
+      type: object
+      required: [singleTransferLimit, dailyTransferLimit]
+      properties:
+        singleTransferLimit:
+          type: number
+        dailyTransferLimit:
+          type: number
+
+    PlaceHoldRequest:
+      type: object
+      required: [amount, reason]
+      properties:
+        amount:
+          type: number
+        reason:
+          type: string
+        expiresAtUtc:
+          type: string
+          format: date-time
+          nullable: true
+
+    AccountHoldResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        accountId:
+          type: string
+          format: uuid
+        amount:
+          type: number
+        reason:
+          type: string
+        status:
+          type: string
+        createdAtUtc:
+          type: string
+          format: date-time
+        expiresAtUtc:
+          type: string
+          format: date-time
+          nullable: true
+        resolvedAtUtc:
+          type: string
+          format: date-time
+          nullable: true
+
+    BalanceEntryResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        accountId:
+          type: string
+          format: uuid
+        transactionId:
+          type: string
+          format: uuid
+          nullable: true
+        entryType:
+          type: string
+        amount:
+          type: number
+        balanceAfter:
+          type: number
+        createdAtUtc:
+          type: string
+          format: date-time
+
+    BalanceLedgerPageResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/BalanceEntryResponse"
+        page:
+          type: integer
+        pageSize:
+          type: integer
+        totalCount:
+          type: integer
+
+    CreateTransferRequest:
+      type: object
+      required: [fromAccountId, toIban, amount]
+      properties:
+        fromAccountId:
+          type: string
+          format: uuid
+        toIban:
+          type: string
+        amount:
+          type: number
+        description:
+          type: string
+          nullable: true
+        categoryCode:
+          type: string
+          nullable: true
+
+    TransactionResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        fromAccountId:
+          type: string
+          format: uuid
+        toAccountId:
+          type: string
+          format: uuid
+        toIban:
+          type: string
+        amount:
+          type: number
+        feeAmount:
+          type: number
+        currency:
+          type: string
+        status:
+          type: string
+        type:
+          type: string
+        categoryCode:
+          type: string
+          nullable: true
+        description:
+          type: string
+          nullable: true
+        idempotencyKey:
+          type: string
+          nullable: true
+        createdAtUtc:
+          type: string
+          format: date-time
+
+    TransactionPageResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/TransactionResponse"
+        page:
+          type: integer
+        pageSize:
+          type: integer
+        totalCount:
+          type: integer
+
+    TransactionCategoryResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        name:
+          type: string
+        isSystem:
+          type: boolean
+
+    CreatePaymentTemplateRequest:
+      type: object
+      required: [name, toIban]
+      properties:
+        name:
+          type: string
+        toIban:
+          type: string
+        defaultAmount:
+          type: number
+          nullable: true
+        description:
+          type: string
+          nullable: true
+        categoryCode:
+          type: string
+          nullable: true
+
+    ExecutePaymentTemplateRequest:
+      type: object
+      required: [fromAccountId]
+      properties:
+        fromAccountId:
+          type: string
+          format: uuid
+        amount:
+          type: number
+          nullable: true
+        description:
+          type: string
+          nullable: true
+
+    PaymentTemplateResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        toIban:
+          type: string
+        defaultAmount:
+          type: number
+          nullable: true
+        description:
+          type: string
+          nullable: true
+        categoryCode:
+          type: string
+          nullable: true
+        createdAtUtc:
+          type: string
+          format: date-time
+
+    CategorySpendingAggregate:
+      type: object
+      properties:
+        categoryCode:
+          type: string
+        categoryName:
+          type: string
+        totalAmount:
+          type: number
+        transactionCount:
+          type: integer
+
+    AccountAggregatesResponse:
+      type: object
+      properties:
+        accountId:
+          type: string
+          format: uuid
+        periodMonths:
+          type: integer
+        fromUtc:
+          type: string
+          format: date-time
+        toUtc:
+          type: string
+          format: date-time
+        totalIncome:
+          type: number
+        totalExpense:
+          type: number
+        totalFees:
+          type: number
+        averageMonthlyTurnover:
+          type: number
+        completedTransactionCount:
+          type: integer
+        failedTransactionCount:
+          type: integer
+        categoryBreakdown:
+          type: array
+          items:
+            $ref: "#/components/schemas/CategorySpendingAggregate"
+
+    NotificationLogResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        eventId:
+          type: string
+          format: uuid
+        eventType:
+          type: string
+        channel:
+          type: string
+        subject:
+          type: string
+        body:
+          type: string
+        status:
+          type: string
+        createdAtUtc:
+          type: string
+          format: date-time
+        readAtUtc:
+          type: string
+          format: date-time
+          nullable: true
+
+    NotificationPageResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/NotificationLogResponse"
+        page:
+          type: integer
+        pageSize:
+          type: integer
+        totalCount:
+          type: integer
+
+    NotificationPreferenceResponse:
+      type: object
+      properties:
+        clientId:
+          type: string
+          format: uuid
+        emailEnabled:
+          type: boolean
+        smsEnabled:
+          type: boolean
+        pushEnabled:
+          type: boolean
+        inAppEnabled:
+          type: boolean
+        minAmountThreshold:
+          type: number
+        updatedAtUtc:
+          type: string
+          format: date-time
+
+    UpdateNotificationPreferencesRequest:
+      type: object
+      required: [emailEnabled, smsEnabled, pushEnabled, inAppEnabled, minAmountThreshold]
+      properties:
+        emailEnabled:
+          type: boolean
+        smsEnabled:
+          type: boolean
+        pushEnabled:
+          type: boolean
+        inAppEnabled:
+          type: boolean
+        minAmountThreshold:
+          type: number

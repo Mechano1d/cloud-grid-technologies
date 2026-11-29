@@ -35,6 +35,11 @@ internal sealed class AccountsApiAdapter(IAccountRepository accountRepository) :
         CancellationToken cancellationToken = default) =>
         accountRepository.ExecuteAtomicTransferAsync(request, cancellationToken);
 
+    public Task<TransferExecutionResult?> GetExecutedTransferAsync(
+        Guid transactionId,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<TransferExecutionResult?>(null);
+
     private static AccountSummaryDto MapToSummary(Account account) =>
         new(
             account.Id,
