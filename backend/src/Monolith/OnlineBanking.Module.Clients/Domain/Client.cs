@@ -29,7 +29,9 @@ public sealed class Client
         PasswordHash = passwordHash;
         Role = role;
         Status = status;
+        KycStatus = KycStatus.Unverified;
         CreatedAtUtc = createdAtUtc;
+        UpdatedAtUtc = createdAtUtc;
     }
 
     public Guid Id { get; private set; }
@@ -42,7 +44,9 @@ public sealed class Client
     public ClientRole Role { get; private set; }
     public ClientStatus Status { get; private set; }
     public string? StatusReason { get; private set; }
+    public KycStatus KycStatus { get; private set; }
     public DateTimeOffset CreatedAtUtc { get; private set; }
+    public DateTimeOffset UpdatedAtUtc { get; private set; }
 
     public static Result<Client> Create(
         string fullName,
@@ -117,7 +121,7 @@ public sealed class Client
         return Result.Success(client);
     }
 
-    public Result UpdateStatus(ClientStatus status, string? reason = null)
+    public Result UpdateStatus(ClientStatus status, string? reason = null, DateTimeOffset? updatedAtUtc = null)
     {
         var trimmedReason = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
         if (trimmedReason is { Length: > 500 })
@@ -129,6 +133,53 @@ public sealed class Client
 
         Status = status;
         StatusReason = trimmedReason;
+        if (updatedAtUtc.HasValue)
+        {
+            UpdatedAtUtc = updatedAtUtc.Value;
+        }
+
+        return Result.Success();
+    }
+
+    public Result MarkKycPending(DateTimeOffset updatedAtUtc)
+    {
+        if (Status != ClientStatus.Active)
+        {
+            return Result.Failure(DomainError.Forbidden(
+                "Clients.Inactive",
+                "Blocked clients cannot submit KYC documents."));
+        }
+
+        if (KycStatus == KycStatus.Verified)
+        {
+            return Result.Failure(DomainError.Conflict(
+                "Clients.AlreadyKycVerified",
+                "Client is already KYC verified."));
+        }
+
+        if (KycStatus == KycStatus.Pending)
+        {
+            return Result.Failure(DomainError.Conflict(
+                "Clients.KycAlreadyPending",
+                "A KYC verification request is already pending."));
+        }
+
+        KycStatus = KycStatus.Pending;
+        UpdatedAtUtc = updatedAtUtc;
+        return Result.Success();
+    }
+
+    public Result ApplyKycDecision(bool approved, DateTimeOffset updatedAtUtc)
+    {
+        if (KycStatus == KycStatus.Verified && !approved)
+        {
+            return Result.Failure(DomainError.Conflict(
+                "Clients.AlreadyKycVerified",
+                "Verified KYC status cannot be downgraded."));
+        }
+
+        KycStatus = approved ? KycStatus.Verified : KycStatus.Rejected;
+        UpdatedAtUtc = updatedAtUtc;
         return Result.Success();
     }
 }

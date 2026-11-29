@@ -8,6 +8,7 @@ public static class TransactionsModule
     public static IServiceCollection AddTransactionsModule(this IServiceCollection services)
     {
         services.AddScoped<TransfersService>();
+        services.AddScoped<PaymentTemplatesService>();
         return services;
     }
 }

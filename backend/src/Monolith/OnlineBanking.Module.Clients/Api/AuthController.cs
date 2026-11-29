@@ -25,4 +25,36 @@ public sealed class AuthController(AuthService authService) : ControllerBase
         var result = await authService.LoginAsync(request, cancellationToken);
         return result.ToActionResult(HttpContext);
     }
+
+    [AllowAnonymous]
+    [HttpPost("refresh")]
+    public async Task<IActionResult> Refresh([FromBody] RefreshTokenRequest request, CancellationToken cancellationToken)
+    {
+        var result = await authService.RefreshAsync(request, cancellationToken);
+        return result.ToActionResult(HttpContext);
+    }
+
+    [Authorize]
+    [HttpPost("logout")]
+    public async Task<IActionResult> Logout([FromBody] RefreshTokenRequest request, CancellationToken cancellationToken)
+    {
+        var result = await authService.LogoutAsync(request, cancellationToken);
+        return result.ToActionResult(HttpContext);
+    }
+
+    [Authorize]
+    [HttpPost("logout-all")]
+    public async Task<IActionResult> LogoutAll(CancellationToken cancellationToken)
+    {
+        var result = await authService.LogoutAllAsync(cancellationToken);
+        return result.ToActionResult(HttpContext);
+    }
+
+    [Authorize]
+    [HttpGet("sessions")]
+    public async Task<IActionResult> ListSessions(CancellationToken cancellationToken)
+    {
+        var result = await authService.ListSessionsAsync(cancellationToken);
+        return result.ToActionResult(HttpContext);
+    }
 }

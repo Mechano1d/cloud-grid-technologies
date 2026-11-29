@@ -1,7 +1,10 @@
+extern alias NotificationWorker;
+
 using System.Reflection;
 using NetArchTest.Rules;
 using OnlineBanking.Module.Accounts.Domain;
 using OnlineBanking.Module.Clients.Domain;
+using OnlineBanking.Module.Notifications.Domain;
 using OnlineBanking.Module.Transactions.Domain;
 using OnlineBanking.Shared.Results;
 
@@ -13,9 +16,12 @@ public sealed class ModuleBoundaryTests
     private static readonly Assembly ClientsAssembly = typeof(Client).Assembly;
     private static readonly Assembly AccountsAssembly = typeof(Account).Assembly;
     private static readonly Assembly TransactionsAssembly = typeof(Transaction).Assembly;
+    private static readonly Assembly NotificationsAssembly = typeof(NotificationLog).Assembly;
     private static readonly Assembly InfrastructureAssembly = Assembly.Load("OnlineBanking.Infrastructure");
     private static readonly Assembly PersistenceAssembly = Assembly.Load("OnlineBanking.Persistence");
     private static readonly Assembly ApiAssembly = typeof(Program).Assembly;
+    private static readonly Assembly NotificationWorkerAssembly =
+        typeof(NotificationWorker::OnlineBanking.NotificationWorker.Services.NotificationEventProcessor).Assembly;
 
     private static readonly Assembly[] AllMonolithAssemblies =
     [
@@ -25,11 +31,13 @@ public sealed class ModuleBoundaryTests
         ClientsAssembly,
         AccountsAssembly,
         TransactionsAssembly,
-        ApiAssembly
+        NotificationsAssembly,
+        ApiAssembly,
+        NotificationWorkerAssembly
     ];
 
     [Fact]
-    public void Shared_MustNotDependOnAspNetCore_EfCore_OrModules()
+    public void Shared_MustNotDependOnAspNetCore_EfCore_RabbitMq_OrModules()
     {
         var sharedTypes = Types.InAssembly(SharedAssembly).GetTypes();
         Assert.NotEmpty(sharedTypes);
@@ -40,11 +48,13 @@ public sealed class ModuleBoundaryTests
                 "Microsoft.AspNetCore",
                 "Microsoft.EntityFrameworkCore",
                 "Npgsql",
+                "RabbitMQ.Client",
                 "OnlineBanking.Infrastructure",
                 "OnlineBanking.Persistence",
                 "OnlineBanking.Module.Clients",
                 "OnlineBanking.Module.Accounts",
-                "OnlineBanking.Module.Transactions")
+                "OnlineBanking.Module.Transactions",
+                "OnlineBanking.Module.Notifications")
             .GetResult();
 
         Assert.True(result.IsSuccessful, FormatFailingTypes(result));
@@ -58,6 +68,7 @@ public sealed class ModuleBoundaryTests
             .HaveDependencyOnAny(
                 "OnlineBanking.Module.Accounts",
                 "OnlineBanking.Module.Transactions",
+                "OnlineBanking.Module.Notifications",
                 "OnlineBanking.Persistence")
             .GetResult();
 
@@ -72,6 +83,7 @@ public sealed class ModuleBoundaryTests
             .HaveDependencyOnAny(
                 "OnlineBanking.Module.Clients",
                 "OnlineBanking.Module.Transactions",
+                "OnlineBanking.Module.Notifications",
                 "OnlineBanking.Persistence")
             .GetResult();
 
@@ -86,7 +98,39 @@ public sealed class ModuleBoundaryTests
             .HaveDependencyOnAny(
                 "OnlineBanking.Module.Clients",
                 "OnlineBanking.Module.Accounts",
+                "OnlineBanking.Module.Notifications",
                 "OnlineBanking.Persistence")
+            .GetResult();
+
+        Assert.True(result.IsSuccessful, FormatFailingTypes(result));
+    }
+
+    [Fact]
+    public void NotificationsModule_MustNotDependOnOtherModulesOrPersistence()
+    {
+        var result = Types.InAssembly(NotificationsAssembly)
+            .ShouldNot()
+            .HaveDependencyOnAny(
+                "OnlineBanking.Module.Clients",
+                "OnlineBanking.Module.Accounts",
+                "OnlineBanking.Module.Transactions",
+                "OnlineBanking.Persistence")
+            .GetResult();
+
+        Assert.True(result.IsSuccessful, FormatFailingTypes(result));
+    }
+
+    [Fact]
+    public void NotificationWorker_MustNotDependOnPersistenceOrUnrelatedModules()
+    {
+        var result = Types.InAssembly(NotificationWorkerAssembly)
+            .ShouldNot()
+            .HaveDependencyOnAny(
+                "OnlineBanking.Persistence",
+                "OnlineBanking.Module.Clients",
+                "OnlineBanking.Module.Accounts",
+                "OnlineBanking.Module.Transactions",
+                "OnlineBanking.Api")
             .GetResult();
 
         Assert.True(result.IsSuccessful, FormatFailingTypes(result));
@@ -161,14 +205,16 @@ public sealed class ModuleBoundaryTests
     {
         { ClientsAssembly, "OnlineBanking.Module.Clients.Domain" },
         { AccountsAssembly, "OnlineBanking.Module.Accounts.Domain" },
-        { TransactionsAssembly, "OnlineBanking.Module.Transactions.Domain" }
+        { TransactionsAssembly, "OnlineBanking.Module.Transactions.Domain" },
+        { NotificationsAssembly, "OnlineBanking.Module.Notifications.Domain" }
     };
 
     public static TheoryData<Assembly, string> ModuleApplicationNamespaces() => new()
     {
         { ClientsAssembly, "OnlineBanking.Module.Clients.Application" },
         { AccountsAssembly, "OnlineBanking.Module.Accounts.Application" },
-        { TransactionsAssembly, "OnlineBanking.Module.Transactions.Application" }
+        { TransactionsAssembly, "OnlineBanking.Module.Transactions.Application" },
+        { NotificationsAssembly, "OnlineBanking.Module.Notifications.Application" }
     };
 
     private static string FormatFailingTypes(TestResult result) =>

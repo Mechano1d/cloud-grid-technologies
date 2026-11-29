@@ -5,6 +5,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 using OnlineBanking.Infrastructure.Auth;
+using OnlineBanking.Infrastructure.Http;
+using OnlineBanking.Infrastructure.Messaging;
+using OnlineBanking.Shared.Events;
 using OnlineBanking.Shared.Time;
 
 namespace OnlineBanking.Infrastructure;
@@ -16,8 +19,13 @@ public static class InfrastructureInjection
         services.AddSingleton<IDateTimeProvider, SystemDateTimeProvider>();
         services.AddHttpContextAccessor();
         services.AddScoped<ICurrentUser, HttpCurrentUser>();
+        services.AddScoped<ICorrelationContext, HttpCorrelationContext>();
         services.AddSingleton<IPasswordHasherService, PasswordHasherService>();
+        services.AddSingleton<IRefreshTokenGenerator, RefreshTokenGenerator>();
         services.AddSingleton<IJwtTokenGenerator, JwtTokenGenerator>();
+        services.Configure<RabbitMqOptions>(configuration.GetSection(RabbitMqOptions.SectionName));
+        services.AddSingleton<IRabbitMqEventPublisher, RabbitMqEventPublisher>();
+        services.AddSingleton<IRabbitMqHealthChecker, RabbitMqHealthChecker>();
 
         var jwtSection = configuration.GetSection(JwtOptions.SectionName);
         services.Configure<JwtOptions>(jwtSection);

@@ -17,13 +17,17 @@ public sealed record TransferExecutionRequest(
     Guid FromAccountId,
     Guid ToAccountId,
     decimal Amount,
-    string ExpectedCurrency);
+    string ExpectedCurrency,
+    decimal FeeAmount = 0m);
 
 public sealed record TransferExecutionResult(
     Guid FromAccountId,
     Guid ToAccountId,
+    Guid FromClientId,
+    Guid ToClientId,
     string Currency,
-    decimal Amount);
+    decimal Amount,
+    decimal FeeAmount);
 
 public interface IAccountsApi
 {

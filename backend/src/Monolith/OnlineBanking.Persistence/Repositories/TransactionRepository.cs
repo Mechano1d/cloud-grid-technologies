@@ -50,6 +50,70 @@ internal sealed class TransactionRepository(OnlineBankingDbContext dbContext) : 
         return (items, totalCount);
     }
 
+    public async Task<AccountAggregatesResult> GetAccountAggregatesAsync(
+        Guid accountId,
+        DateTimeOffset fromUtc,
+        DateTimeOffset toUtc,
+        CancellationToken cancellationToken = default)
+    {
+        var summary = await dbContext.Transactions
+            .AsNoTracking()
+            .Where(t =>
+                t.CreatedAtUtc >= fromUtc &&
+                t.CreatedAtUtc <= toUtc &&
+                (t.FromAccountId == accountId || t.ToAccountId == accountId))
+            .GroupBy(_ => 1)
+            .Select(g => new
+            {
+                TotalIncome = g.Sum(t =>
+                    t.Status == TransactionStatus.Completed && t.ToAccountId == accountId
+                        ? t.Amount
+                        : 0m),
+                TotalExpense = g.Sum(t =>
+                    t.Status == TransactionStatus.Completed && t.FromAccountId == accountId
+                        ? t.Amount
+                        : 0m),
+                TotalFees = g.Sum(t =>
+                    t.Status == TransactionStatus.Completed && t.FromAccountId == accountId
+                        ? t.FeeAmount
+                        : 0m),
+                CompletedCount = g.Count(t => t.Status == TransactionStatus.Completed),
+                FailedCount = g.Count(t => t.Status == TransactionStatus.Failed)
+            })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        var categoryBreakdown = await (
+                from t in dbContext.Transactions.AsNoTracking()
+                join c in dbContext.TransactionCategories.AsNoTracking()
+                    on t.CategoryId equals c.Id into categories
+                from c in categories.DefaultIfEmpty()
+                where t.FromAccountId == accountId &&
+                      t.Status == TransactionStatus.Completed &&
+                      t.CreatedAtUtc >= fromUtc &&
+                      t.CreatedAtUtc <= toUtc
+                group t by new
+                {
+                    Code = c != null ? c.Code : CategoryClassifier.OtherCode,
+                    Name = c != null ? c.Name : "Other"
+                }
+                into g
+                orderby g.Sum(x => x.Amount) descending
+                select new CategorySpendingAggregateResult(
+                    g.Key.Code,
+                    g.Key.Name,
+                    g.Sum(x => x.Amount),
+                    g.Count()))
+            .ToListAsync(cancellationToken);
+
+        return new AccountAggregatesResult(
+            summary?.TotalIncome ?? 0m,
+            summary?.TotalExpense ?? 0m,
+            summary?.TotalFees ?? 0m,
+            summary?.CompletedCount ?? 0,
+            summary?.FailedCount ?? 0,
+            categoryBreakdown);
+    }
+
     public Task AddAsync(Transaction transaction, CancellationToken cancellationToken = default) =>
         dbContext.Transactions.AddAsync(transaction, cancellationToken).AsTask();
 
@@ -65,7 +129,7 @@ internal sealed class TransactionRepository(OnlineBankingDbContext dbContext) : 
         }
         catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
         {
-            foreach (var entry in dbContext.ChangeTracker.Entries<Transaction>()
+            foreach (var entry in dbContext.ChangeTracker.Entries()
                          .Where(e => e.State == EntityState.Added)
                          .ToList())
             {
