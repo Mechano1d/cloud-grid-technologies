@@ -22,6 +22,7 @@ describe("API client", () => {
     expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining("/api/v1/accounts"), expect.any(Object));
     const headers = new Headers(fetchMock.mock.calls[0]?.[1]?.headers);
     expect(headers.get("Authorization")).toBe("Bearer test-token");
+    expect(headers.get("X-Correlation-Id")).toBeTruthy();
   });
 
   it("surfaces API problem details and status for failed requests", async () => {
@@ -60,5 +61,24 @@ describe("API client", () => {
     expect(headers.get("Idempotency-Key")).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
     );
+  });
+
+  it("accepts empty 204 responses when revoking a refresh session", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(null, { status: 204 }),
+    );
+    const session = createSession({
+      accessToken: "test-token",
+      expiresInSeconds: 3600,
+      clientId: "client-id",
+      role: "Client",
+      refreshToken: "refresh-token",
+    });
+
+    await expect(api.logout(session)).resolves.toBeUndefined();
+
+    const [url, options] = fetchMock.mock.calls[0] ?? [];
+    expect(url).toContain("/api/v1/auth/logout");
+    expect(JSON.parse(String(options?.body))).toEqual({ refreshToken: "refresh-token" });
   });
 });
