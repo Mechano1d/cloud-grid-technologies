@@ -114,3 +114,34 @@ CORS configuration. Deployments using another origin must configure
   monolith but are not a substitute for production security review.
 - **Trade-off:** Frontend interfaces are maintained alongside (not generated
   from) the OpenAPI contract; contract changes require coordinated updates.
+
+## Lab 2–4 evolution (2026-11-30)
+
+The Lab 1 SPA has since been extended for the public contracts in
+[`lab2-monolith.yaml`](../openapi/lab2-monolith.yaml) and
+[`lab3-microservices.yaml`](../openapi/lab3-microservices.yaml). The additions
+include KYC submission/review, refresh-token rotation and session listing,
+account limits/freeze/holds/ledger, categorized transfers and templates,
+financial aggregates, notification inbox/preferences, and admin status audit.
+The same browser client uses the public gateway for monolith and microservices;
+it has no direct service/database access and does not change `backend/`.
+
+The client sends `X-Correlation-Id` on requests, displays it with API errors,
+and reports public `/health` plus gateway-exposed service health. Per the
+[Lab 4 observability boundary](lab4-observability.md), `/metrics` remains
+private for Prometheus scraping; `/health/live` and `/health/ready` remain
+internal probes. No public observability proxy was added.
+
+The root Lab 2 and Lab 3 Compose stacks already build the frontend and route it
+through the gateway using `VITE_API_BASE_URL=/`; no Docker or Compose change was
+needed. See the [updated R2 guide](../../frontend/README.md) for current
+developer and user workflows and the [Lab 2](lab2-frontend.md),
+[Lab 3](lab3-frontend.md), and
+[Lab 4](lab4-frontend.md) reports for role-specific
+summaries, commit breakdowns, PR drafts, and verification.
+
+Current frontend verification: `Set-Location frontend; npm run build` passed;
+`Set-Location frontend; npm test` passed (2 files, 5 tests); `git diff --check`
+passed. This does not replace the historical Lab 1 integration, Docker, or
+security test evidence recorded above. A live Lab 2/Lab 3 stack run and
+load-test measurements were not part of this R2 change.
