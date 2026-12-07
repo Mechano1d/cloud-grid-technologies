@@ -96,32 +96,43 @@ docker compose -f docker-compose.microservices.yml -f docker-compose.microservic
 
 ---
 
-## 4. Benchmark Measurement Templates (For R2 / R3 Execution)
+## 4. Benchmark Results (Measured)
 
-> Note: No synthetic or estimated metrics are recorded here. Execute identical k6/Locust scenarios against both Compose stacks (and cloud deployments) and fill in observed measurements only.
+All measurements were taken with **k6** on the same Azure VM (`vm-banking-app`), running one architecture at a time with the resource budgets from section 2. Raw k6 summaries: [`load-tests/results/example/`](../../load-tests/results/example/). Analysis in Ukrainian: [Lab 3 report](../reports/lab3.md).
 
-### 4.1 Throughput, Latency & Error Rate Comparison
+### 4.1 Closed model — fixed concurrency (`benchmark.js`, `PROFILE=compare`)
 
-| Scenario | Metric | Monolith (1x `app`) | Microservices (1x each) | Microservices (`transaction-service=3`) |
-|---|---|---|---|---|
-| **Auth / Profile Read (`GET /api/v1/clients/me`)** | RPS | *Pending measurement* | *Pending measurement* | *Pending measurement* |
-| **Auth / Profile Read** | p50 / p95 latency (ms) | *Pending measurement* | *Pending measurement* | *Pending measurement* |
-| **Auth / Profile Read** | Error rate (%) | *Pending measurement* | *Pending measurement* | *Pending measurement* |
-| **Accounts Read (`GET /api/v1/accounts`)** | RPS | *Pending measurement* | *Pending measurement* | *Pending measurement* |
-| **Accounts Read** | p50 / p95 latency (ms) | *Pending measurement* | *Pending measurement* | *Pending measurement* |
-| **Transfer Write (`POST /api/v1/transactions/transfers`)** | RPS | *Pending measurement* | *Pending measurement* | *Pending measurement* |
-| **Transfer Write** | p50 / p95 latency (ms) | *Pending measurement* | *Pending measurement* | *Pending measurement* |
-| **Transfer Write** | Error rate (%) | *Pending measurement* | *Pending measurement* | *Pending measurement* |
-| **Aggregates Read (`GET /api/v1/accounts/{id}/aggregates`)** | RPS / p95 (ms) | *Pending measurement* | *Pending measurement* | *Pending measurement* |
+25 looping VUs for 60 s, 2 seeded users (`alice`, `bob`); mix: 40% aggregates read, 35% transfers, 25% notifications read.
 
-### 4.2 Scaling & Resource Utilization Observations
+| Metric | Monolith (1x `app`) | Microservices (1x each) |
+|---|---:|---:|
+| Total requests | 5274 | 3855 |
+| Throughput | **87.3 req/s** | **63.8 req/s** |
+| Avg / median latency | 137.7 ms / 37.2 ms | 226.3 ms / 150.3 ms |
+| p95 latency (all requests) | 664.2 ms | 623.2 ms |
+| p95 read (aggregates + notifications) | 74.8 ms | 278.4 ms |
+| p95 transfer | 1030 ms | 852.1 ms |
+| Error rate | 0.00% | 0.00% |
 
-| Architecture | Scaling Configuration | Peak Sustainable RPS | Avg CPU % | Peak RAM (MiB) | Bottleneck Observed |
-|---|---|---|---|---|---|
-| Monolith | 1x `app` (1.0 CPU / 512M) | *Pending measurement* | *Pending measurement* | *Pending measurement* | *Pending measurement* |
-| Monolith | 2x `app` (scaled behind nginx) | *Pending measurement* | *Pending measurement* | *Pending measurement* | *Pending measurement* |
-| Microservices | 1x per service | *Pending measurement* | *Pending measurement* | *Pending measurement* | *Pending measurement* |
-| Microservices | `--scale transaction-service=3` | *Pending measurement* | *Pending measurement* | *Pending measurement* | *Pending measurement* |
+Screenshots: [`monolith_load_test.png`](../reports/img/lab3/monolith_load_test.png), [`mocriservices_load_test.png`](../reports/img/lab3/mocriservices_load_test.png).
+
+> Transfer p95 is lower for microservices only in this scenario: all transfers hit the same two accounts, so the monolith's higher concurrency produces more row-lock contention. The open-model test below uses 16 isolated users and does not show this effect.
+
+### 4.2 Open model — fixed arrival rate (`identical-workload.js`, `run-identical-suite.sh`)
+
+`constant-arrival-rate` of 20 business iterations/s for 60 s (1200 planned), pool of 16 isolated users, every 5th transfer replayed with the same `Idempotency-Key`.
+
+| Architecture | Iterations completed | Achieved RPS | Avg | p50 | p95 | Transfer p95 | Replay p95 | Workflow errors |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Monolith (Compose) | 1201 / 1200 (100%) | 63.5 req/s | 18.9 ms | 10.2 ms | 43.1 ms | 71.2 ms | 19.3 ms | 0.00% |
+| Microservices (Compose) | 1105 / 1200 (92%) | 57.5 req/s | 235.8 ms | 74.4 ms | 1028.3 ms | 1386.1 ms | 935.5 ms | 0.00% |
+| Microservices (k3s, Lab 4) | 932 / 1200 (78%) | 46.6 req/s | 1330.4 ms | 1063.8 ms | 3643.4 ms | 4186.6 ms | 2525.4 ms | 0.00% |
+
+### 4.3 Not measured yet
+
+- Per-endpoint breakdown (`GET /api/v1/clients/me`, `GET /api/v1/accounts`) — the scenarios above report combined read latency.
+- Monolith with 2x `app` and microservices with `--scale transaction-service=3` in Compose. Horizontal scaling was verified in Lab 4 via Kubernetes HPA (1 → 4 replicas of `transaction-service`), see [Lab 4 report](../reports/lab4.md).
+- Per-container CPU/RAM under load in Compose. Cluster-level CPU/RAM under load is captured in Grafana for Lab 4.
 
 ---
 
