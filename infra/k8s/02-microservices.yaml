@@ -27,7 +27,7 @@ spec:
     spec:
       containers:
         - name: client-service
-          image: ghcr.io/mechano1d/client-service:latest
+          image: ghcr.io/mechano1d/client-service:8488ddf
           ports:
             - containerPort: 8080
           env:
@@ -134,7 +134,7 @@ spec:
     spec:
       containers:
         - name: account-service
-          image: ghcr.io/mechano1d/account-service:latest
+          image: ghcr.io/mechano1d/account-service:8488ddf
           ports:
             - containerPort: 8080
           env:
@@ -243,7 +243,7 @@ spec:
     spec:
       containers:
         - name: transaction-service
-          image: ghcr.io/mechano1d/transaction-service:latest
+          image: ghcr.io/mechano1d/transaction-service:8488ddf
           ports:
             - containerPort: 8080
           env:
@@ -354,7 +354,7 @@ spec:
     spec:
       containers:
         - name: notification-service
-          image: ghcr.io/mechano1d/notification-service:latest
+          image: ghcr.io/mechano1d/notification-service:8488ddf
           ports:
             - containerPort: 8080
           env:

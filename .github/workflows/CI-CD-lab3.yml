@@ -2,7 +2,7 @@ name: Build and Publish Containers
 
 on:
   push:
-    branches: [development]
+    branches: [main]
     tags: ["lab*", "v*"]
   workflow_dispatch:
 

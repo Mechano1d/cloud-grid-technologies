@@ -27,7 +27,7 @@ spec:
     spec:
       containers:
         - name: frontend
-          image: ghcr.io/mechano1d/frontend:latest
+          image: ghcr.io/mechano1d/frontend:8488ddf
           ports:
             - containerPort: 80
           readinessProbe:
@@ -75,7 +75,7 @@ spec:
     spec:
       containers:
         - name: gateway
-          image: ghcr.io/mechano1d/gateway-microservices:latest
+          image: ghcr.io/mechano1d/gateway-microservices:8488ddf
           ports:
             - containerPort: 8080
           readinessProbe:
