@@ -1,0 +1,64 @@
+name: Lab 4 CI/CD — Test, Build & Deploy to k3s
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Build and Run Unit/Architecture Tests
+        run: |
+          dotnet build backend/OnlineBanking.slnx -c Release
+          dotnet test backend/tests/OnlineBanking.UnitTests -c Release --no-build
+
+  build-and-deploy:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and Push Microservices
+        run: |
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          # Update Dockerfile paths below to match your infra/ or service Dockerfile locations
+          docker build -t $REGISTRY/$OWNER/client-service:latest -f backend/src/Services/ClientService/Dockerfile .
+          docker build -t $REGISTRY/$OWNER/account-service:latest -f backend/src/Services/AccountService/Dockerfile .
+          docker build -t $REGISTRY/$OWNER/transaction-service:latest -f backend/src/Services/TransactionService/Dockerfile .
+          docker build -t $REGISTRY/$OWNER/notification-service:latest -f backend/src/Services/NotificationService/Dockerfile .
+          docker build -t $REGISTRY/$OWNER/gateway:latest -f gateway/Dockerfile ./gateway
+          docker build -t $REGISTRY/$OWNER/frontend:latest -f frontend/Dockerfile ./frontend
+
+          for img in client-service account-service transaction-service notification-service gateway frontend; do
+            docker push $REGISTRY/$OWNER/$img:latest
+          done
+
+      - name: Deploy to Azure k3s Cluster
+        run: |
+          mkdir -p ~/.kube
+          echo "${{ secrets.KUBECONFIG_DATA }}" | base64 -d > ~/.kube/config
+          chmod 600 ~/.kube/config
+          kubectl apply -f infra/k8s/ -n banking
+          kubectl rollout restart deployment/transaction-service -n banking
+          kubectl rollout status deployment/transaction-service -n banking --timeout=120s
