@@ -1,0 +1,28 @@
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:5432:5432"
+
+  rabbitmq:
+    ports:
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
+
+  app:
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      Database__SeedOnStartup: "true"
+    ports:
+      - "127.0.0.1:8081:8080"
+
+  notification-worker:
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+    ports:
+      - "127.0.0.1:8082:8081"
+
+networks:
+  app_net:
+    internal: false
+  data_net:
+    internal: false

@@ -1,0 +1,63 @@
+services:
+  postgres-clients:
+    ports:
+      - "127.0.0.1:5433:5432"
+
+  postgres-accounts:
+    ports:
+      - "127.0.0.1:5434:5432"
+
+  postgres-transactions:
+    ports:
+      - "127.0.0.1:5435:5432"
+
+  postgres-notifications:
+    ports:
+      - "127.0.0.1:5436:5432"
+
+  rabbitmq:
+    ports:
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
+
+  client-service:
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      Database__SeedOnStartup: "true"
+    ports:
+      - "127.0.0.1:8081:8080"
+
+  account-service:
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      Database__SeedOnStartup: "true"
+    ports:
+      - "127.0.0.1:8082:8080"
+
+  transaction-service:
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      Database__SeedOnStartup: "true"
+    ports:
+      - "127.0.0.1:8083:8080"
+
+  notification-service:
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      Database__SeedOnStartup: "true"
+    ports:
+      - "127.0.0.1:8084:8080"
+
+networks:
+  app_net:
+    internal: false
+  clients_data_net:
+    internal: false
+  accounts_data_net:
+    internal: false
+  transactions_data_net:
+    internal: false
+  notifications_data_net:
+    internal: false
+  mq_net:
+    internal: false

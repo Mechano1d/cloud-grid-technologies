@@ -1,0 +1,205 @@
+{
+    "root_group": {
+        "name": "",
+        "path": "",
+        "id": "d41d8cd98f00b204e9800998ecf8427e",
+        "groups": {},
+        "checks": {
+            "read aggregates 200": {
+                "passes": 1201,
+                "fails": 0,
+                "name": "read aggregates 200",
+                "path": "::read aggregates 200",
+                "id": "7c04f4e8fad4e25919a6f3e5d7f6be1c"
+            },
+            "transfer 2xx": {
+                "fails": 0,
+                "name": "transfer 2xx",
+                "path": "::transfer 2xx",
+                "id": "f4ac53337623445660894714d951e6ec",
+                "passes": 1201
+            },
+            "idempotent replay 2xx": {
+                "path": "::idempotent replay 2xx",
+                "id": "ec717013a9a751214cab7133ed1f34c3",
+                "passes": 241,
+                "fails": 0,
+                "name": "idempotent replay 2xx"
+            },
+            "read notifications 200": {
+                "name": "read notifications 200",
+                "path": "::read notifications 200",
+                "id": "0a9bdda256160b66701e92eddda89487",
+                "passes": 1201,
+                "fails": 0
+            }
+        }
+    },
+    "metrics": {
+        "http_req_receiving": {
+            "avg": 0.17362506363636362,
+            "min": 0.028403,
+            "med": 0.069179,
+            "max": 12.567204,
+            "p(90)": 0.3906031,
+            "p(95)": 0.5773630499999984
+        },
+        "http_reqs": {
+            "count": 3850,
+            "rate": 63.51043069186152
+        },
+        "vus": {
+            "value": 1,
+            "min": 1,
+            "max": 8
+        },
+        "http_req_connecting": {
+            "avg": 0.0029919880519480514,
+            "min": 0,
+            "med": 0,
+            "max": 1.164974,
+            "p(90)": 0,
+            "p(95)": 0
+        },
+        "transfer_latency_ms": {
+            "avg": 36.41828304912575,
+            "min": 14.73695,
+            "med": 21.628865,
+            "max": 830.068749,
+            "p(90)": 51.268276,
+            "p(95)": 71.225594
+        },
+        "http_req_tls_handshaking": {
+            "avg": 0,
+            "min": 0,
+            "med": 0,
+            "max": 0,
+            "p(90)": 0,
+            "p(95)": 0
+        },
+        "http_req_failed": {
+            "passes": 2,
+            "fails": 3848,
+            "value": 0.0005194805194805195
+        },
+        "data_sent": {
+            "rate": 41798.93631391515,
+            "count": 2533850
+        },
+        "data_received": {
+            "count": 10457243,
+            "rate": 172504.9368258322
+        },
+        "vus_max": {
+            "min": 30,
+            "max": 30,
+            "value": 30
+        },
+        "iterations": {
+            "count": 1201,
+            "rate": 19.81195513270797
+        },
+        "http_req_blocked": {
+            "avg": 0.010445937402597392,
+            "min": 0.002144,
+            "med": 0.0037875,
+            "max": 2.174381,
+            "p(90)": 0.00564,
+            "p(95)": 0.0073100499999999916
+        },
+        "http_req_duration{expected_response:true}": {
+            "avg": 18.835657621621635,
+            "min": 3.326715,
+            "med": 10.226091,
+            "max": 830.068749,
+            "p(90)": 27.6973444,
+            "p(95)": 42.53275024999998
+        },
+        "http_req_duration": {
+            "max": 830.068749,
+            "p(90)": 27.7153361,
+            "p(95)": 43.05092119999989,
+            "avg": 18.87709280155845,
+            "min": 3.326715,
+            "med": 10.232509499999999,
+            "thresholds": {
+                "p(95)<1000": false
+            }
+        },
+        "iteration_duration": {
+            "avg": 60.721098301415566,
+            "min": 25.204636,
+            "med": 39.12086,
+            "max": 1093.14275,
+            "p(90)": 86.734643,
+            "p(95)": 124.473484
+        },
+        "idempotent_replays_verified": {
+            "count": 241,
+            "rate": 3.9755879991528897
+        },
+        "read_latency_ms": {
+            "p(90)": 16.691478,
+            "p(95)": 21.962849649999992,
+            "avg": 10.748158693588692,
+            "min": 3.326715,
+            "med": 6.987987,
+            "max": 353.26771
+        },
+        "http_req_sending": {
+            "p(90)": 0.03524,
+            "p(95)": 0.061183099999999845,
+            "avg": 0.023256958961038934,
+            "min": 0.007133,
+            "med": 0.015823999999999998,
+            "max": 1.01718
+        },
+        "checks": {
+            "passes": 3844,
+            "fails": 0,
+            "value": 1
+        },
+        "idempotency_replay_ms": {
+            "avg": 10.512232958506221,
+            "min": 4.482651,
+            "med": 7.4112,
+            "max": 177.542304,
+            "p(90)": 15.510455,
+            "p(95)": 19.278669
+        },
+        "workflow_errors": {
+            "passes": 0,
+            "fails": 1201,
+            "thresholds": {
+                "rate<0.05": false
+            },
+            "value": 0
+        },
+        "http_req_waiting": {
+            "med": 10.0630065,
+            "max": 829.990193,
+            "p(90)": 27.566950799999997,
+            "p(95)": 42.97660519999989,
+            "avg": 18.68021077896103,
+            "min": 3.257624
+        }
+    },
+    "setup_data": {
+        "users": [
+            {
+                "account": {
+                    "iban": "UA213223130000026007233566001",
+                    "id": "22222222-2222-2222-2222-222222222201"
+                },
+                "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJPbmxpbmVCYW5raW5nLldlYiIsImlzcyI6Ik9ubGluZUJhbmtpbmcuQXBpIiwiZXhwIjoxNzk2NjYzNTMyLCJpYXQiOjE3OTY2NTk5MzIsIm5iZiI6MTc5NjY1OTkzMiwic3ViIjoiMTExMTExMTEtMTExMS0xMTExLTExMTEtMTExMTExMTExMTAyIiwiZW1haWwiOiJhbGljZUBvbmxpbmViYW5raW5nLmxvY2FsIiwicm9sZSI6IkNsaWVudCIsImp0aSI6ImIxMzdjNWQ2LTVkMDgtNGRmZC04NjFjLTVmNTQ1M2U0Y2FjYiJ9.eg_SXHe222NTV6TfrolVqOlak-XoYU1PEg8atolur6U"
+            },
+            {
+                "account": {
+                    "iban": "UA913223130000026007233566002",
+                    "id": "22222222-2222-2222-2222-222222222202"
+                },
+                "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJPbmxpbmVCYW5raW5nLldlYiIsImlzcyI6Ik9ubGluZUJhbmtpbmcuQXBpIiwiZXhwIjoxNzk2NjYzNTMyLCJpYXQiOjE3OTY2NTk5MzIsIm5iZiI6MTc5NjY1OTkzMiwic3ViIjoiMTExMTExMTEtMTExMS0xMTExLTExMTEtMTExMTExMTExMTAzIiwiZW1haWwiOiJib2JAb25saW5lYmFua2luZy5sb2NhbCIsInJvbGUiOiJDbGllbnQiLCJqdGkiOiI5ZDY4YTAxZi1jNmMyLTQ0MTQtYjYzNS1kNzFjNWVhYmFmNjcifQ.cs0w9bQuOL97h5G_w4xgVRJBLRqN8FzeEEUQLwLwGTQ"
+            }
+        ]
+    }
+}

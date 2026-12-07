@@ -233,3 +233,74 @@ input:focus, select:focus { border-color: #62a989; box-shadow: 0 0 0 3px #eaf5ef
   .auth-main { padding: 30px 21px; }
   .auth-tabs { margin-bottom: 25px; }
 }
+
+.health-unhealthy { color: #b35247; }
+.health-unhealthy span { background: #d66155; box-shadow: 0 0 0 3px #fff0ed; }
+.health-loading { color: #8a9690; }
+.health-loading span { background: #d0a247; box-shadow: 0 0 0 3px #fff7e8; }
+.account-details-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin: 0 0 20px; }
+.detail-panel { min-width: 0; }
+.detail-form { padding: 18px 20px 20px; }
+.detail-form label { font-size: 11px; }
+.hold-form, .template-form, .kyc-form { flex-wrap: wrap; padding: 16px 20px; }
+.hold-form input, .template-form input, .kyc-form input, .kyc-form select { min-width: 150px; flex: 1; }
+.ledger-panel { grid-column: 1 / -1; }
+.template-panel { grid-column: 1 / -1; }
+.analytics-filters { display: flex; flex-wrap: wrap; gap: 12px; }
+.aggregate-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; padding: 18px 20px; }
+.aggregate-grid .balance-card { min-height: 105px; }
+.aggregate-grid .balance-card strong { font-size: 18px; }
+.aggregate-summary { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; padding: 0 20px 18px; color: #7c8982; font-size: 11px; }
+.settings-layout { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(260px, .8fr); gap: 16px; align-items: start; }
+.preferences-panel { min-width: 0; }
+.check-label { display: flex !important; grid-template-columns: auto 1fr; align-items: center; gap: 9px !important; }
+.check-label input, .filter-label input[type="checkbox"] { width: 15px; min-height: 15px; margin: 0; accent-color: var(--green); }
+.notification-list { padding: 0 18px; }
+.notification-item { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 17px 4px; border-bottom: 1px solid #edf1ee; }
+.notification-copy { min-width: 0; }
+.notification-copy > div { display: flex; align-items: center; gap: 10px; }
+.notification-copy strong { color: #334139; font-size: 12px; }
+.notification-copy p { margin: 6px 0 4px; color: #68756e; font-size: 11px; line-height: 1.5; }
+.notification-copy small { color: #929d97; font-size: 9px; }
+.notification-read { opacity: .7; }
+.profile-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 0; padding: 18px 20px; }
+.profile-facts div { min-width: 0; }
+.profile-facts dt { color: #89958e; font-size: 10px; }
+.profile-facts dd { margin: 4px 0 0; color: #334139; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+.session-actions { display: flex; flex-wrap: wrap; gap: 9px; padding: 0 18px 18px; }
+.history-detail { padding: 16px 20px; border-top: 1px solid var(--line); }
+.history-detail h3 { margin: 0 0 10px; font-size: 13px; }
+.history-detail ul { display: grid; gap: 8px; margin: 0; padding-left: 18px; color: #68756e; font-size: 10px; }
+.admin-kyc { margin-top: 24px; border-top: 1px solid var(--line); }
+.health-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 18px; }
+.health-card { min-width: 0; padding: 15px; border: 1px solid #e8eee9; border-radius: 8px; }
+.health-card h3 { margin: 0; font-size: 12px; }
+.health-card > small, .health-card p, .health-card li { color: #7b8881; font-size: 10px; }
+.health-card > small { display: block; margin-top: 8px; }
+.health-card p { margin: 7px 0 0; }
+.health-card ul { margin: 8px 0 0; padding-left: 16px; }
+.health-error { color: #a53d33 !important; }
+.transaction-detail { display: grid; gap: 5px; margin: 0 16px 14px; padding: 14px; border: 1px solid #e3ece6; border-radius: 7px; background: #f7faf8; }
+.transaction-detail > div { display: flex; justify-content: space-between; align-items: center; }
+.transaction-detail p { margin: 0; color: #718078; font-size: 10px; overflow-wrap: anywhere; }
+.transaction-detail strong { color: #334139; font-size: 11px; }
+
+@media (max-width: 900px) {
+  .aggregate-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 680px) {
+  .side-nav { justify-content: flex-start; overflow-x: auto; }
+  .nav-item { flex: 0 0 auto; min-width: 65px; }
+  .account-details-grid, .settings-layout, .health-grid { grid-template-columns: 1fr; }
+  .ledger-panel, .template-panel { grid-column: auto; }
+  .aggregate-grid { grid-template-columns: 1fr 1fr; padding: 12px; }
+  .aggregate-grid .balance-card { padding: 12px; }
+  .aggregate-grid .balance-card strong { font-size: 15px; overflow-wrap: anywhere; }
+  .aggregate-summary { padding: 0 12px 14px; }
+  .analytics-filters { align-items: start; flex-direction: column; }
+  .notification-item { align-items: start; flex-direction: column; }
+  .notification-copy > div { align-items: start; flex-direction: column; }
+  .profile-facts { padding: 15px; }
+  .hold-form, .template-form, .kyc-form { align-items: stretch; flex-direction: column; }
+  .hold-form input, .template-form input, .kyc-form input, .kyc-form select { width: 100%; }
+}

@@ -17,13 +17,17 @@ public sealed record TransferExecutionRequest(
     Guid FromAccountId,
     Guid ToAccountId,
     decimal Amount,
-    string ExpectedCurrency);
+    string ExpectedCurrency,
+    decimal FeeAmount = 0m);
 
 public sealed record TransferExecutionResult(
     Guid FromAccountId,
     Guid ToAccountId,
+    Guid FromClientId,
+    Guid ToClientId,
     string Currency,
-    decimal Amount);
+    decimal Amount,
+    decimal FeeAmount);
 
 public interface IAccountsApi
 {
@@ -32,5 +36,8 @@ public interface IAccountsApi
     Task<IReadOnlyList<Guid>> GetAccountIdsByClientAsync(Guid clientId, CancellationToken cancellationToken = default);
     Task<Result<TransferExecutionResult>> ExecuteTransferAsync(
         TransferExecutionRequest request,
+        CancellationToken cancellationToken = default);
+    Task<TransferExecutionResult?> GetExecutedTransferAsync(
+        Guid transactionId,
         CancellationToken cancellationToken = default);
 }

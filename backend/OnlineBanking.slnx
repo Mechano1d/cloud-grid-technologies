@@ -7,6 +7,13 @@
     <Project Path="src/Monolith/OnlineBanking.Module.Clients/OnlineBanking.Module.Clients.csproj" />
     <Project Path="src/Monolith/OnlineBanking.Module.Accounts/OnlineBanking.Module.Accounts.csproj" />
     <Project Path="src/Monolith/OnlineBanking.Module.Transactions/OnlineBanking.Module.Transactions.csproj" />
+    <Project Path="src/Monolith/OnlineBanking.Module.Notifications/OnlineBanking.Module.Notifications.csproj" />
+    <Project Path="src/Services/OnlineBanking.ServiceChassis/OnlineBanking.ServiceChassis.csproj" />
+    <Project Path="src/Services/ClientService/OnlineBanking.ClientService.csproj" />
+    <Project Path="src/Services/AccountService/OnlineBanking.AccountService.csproj" />
+    <Project Path="src/Services/TransactionService/OnlineBanking.TransactionService.csproj" />
+    <Project Path="src/Services/NotificationService/OnlineBanking.NotificationService.csproj" />
+    <Project Path="src/Services/NotificationWorker/OnlineBanking.NotificationWorker.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/OnlineBanking.UnitTests/OnlineBanking.UnitTests.csproj" />

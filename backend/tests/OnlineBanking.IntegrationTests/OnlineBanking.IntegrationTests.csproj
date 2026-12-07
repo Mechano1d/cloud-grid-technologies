@@ -11,6 +11,7 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="Respawn" />
     <PackageReference Include="Testcontainers.PostgreSql" />
+    <PackageReference Include="Testcontainers.RabbitMq" />
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" />
   </ItemGroup>
@@ -22,6 +23,22 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Monolith\OnlineBanking.Api\OnlineBanking.Api.csproj" />
     <ProjectReference Include="..\..\src\Monolith\OnlineBanking.Persistence\OnlineBanking.Persistence.csproj" />
+    <ProjectReference Include="..\..\src\Services\OnlineBanking.ServiceChassis\OnlineBanking.ServiceChassis.csproj" />
+    <ProjectReference Include="..\..\src\Services\ClientService\OnlineBanking.ClientService.csproj">
+      <Aliases>ClientService</Aliases>
+    </ProjectReference>
+    <ProjectReference Include="..\..\src\Services\AccountService\OnlineBanking.AccountService.csproj">
+      <Aliases>AccountService</Aliases>
+    </ProjectReference>
+    <ProjectReference Include="..\..\src\Services\TransactionService\OnlineBanking.TransactionService.csproj">
+      <Aliases>TransactionService</Aliases>
+    </ProjectReference>
+    <ProjectReference Include="..\..\src\Services\NotificationService\OnlineBanking.NotificationService.csproj">
+      <Aliases>NotificationService</Aliases>
+    </ProjectReference>
+    <ProjectReference Include="..\..\src\Services\NotificationWorker\OnlineBanking.NotificationWorker.csproj">
+      <Aliases>NotificationWorker</Aliases>
+    </ProjectReference>
   </ItemGroup>
 
 </Project>

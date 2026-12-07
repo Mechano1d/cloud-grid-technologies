@@ -1,0 +1,38 @@
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+WORKDIR /src
+
+COPY backend/Directory.Build.props backend/Directory.Packages.props ./backend/
+COPY backend/src/Shared/OnlineBanking.Shared/OnlineBanking.Shared.csproj ./backend/src/Shared/OnlineBanking.Shared/
+COPY backend/src/Monolith/OnlineBanking.Infrastructure/OnlineBanking.Infrastructure.csproj ./backend/src/Monolith/OnlineBanking.Infrastructure/
+COPY backend/src/Monolith/OnlineBanking.Module.Accounts/OnlineBanking.Module.Accounts.csproj ./backend/src/Monolith/OnlineBanking.Module.Accounts/
+COPY backend/src/Services/OnlineBanking.ServiceChassis/OnlineBanking.ServiceChassis.csproj ./backend/src/Services/OnlineBanking.ServiceChassis/
+COPY backend/src/Services/AccountService/OnlineBanking.AccountService.csproj ./backend/src/Services/AccountService/
+
+RUN dotnet restore backend/src/Services/AccountService/OnlineBanking.AccountService.csproj
+
+COPY backend/src/Shared/OnlineBanking.Shared/ ./backend/src/Shared/OnlineBanking.Shared/
+COPY backend/src/Monolith/OnlineBanking.Infrastructure/ ./backend/src/Monolith/OnlineBanking.Infrastructure/
+COPY backend/src/Monolith/OnlineBanking.Module.Accounts/ ./backend/src/Monolith/OnlineBanking.Module.Accounts/
+COPY backend/src/Services/OnlineBanking.ServiceChassis/ ./backend/src/Services/OnlineBanking.ServiceChassis/
+COPY backend/src/Services/AccountService/ ./backend/src/Services/AccountService/
+
+RUN dotnet publish backend/src/Services/AccountService/OnlineBanking.AccountService.csproj \
+    -c Release \
+    -o /app/publish \
+    --no-restore \
+    /p:UseAppHost=false
+
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
+WORKDIR /app
+
+COPY --from=build /app/publish .
+
+ENV ASPNETCORE_HTTP_PORTS=8080
+EXPOSE 8080
+USER $APP_UID
+STOPSIGNAL SIGTERM
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
+    CMD ["dotnet", "OnlineBanking.AccountService.dll", "--healthcheck"]
+
+ENTRYPOINT ["dotnet", "OnlineBanking.AccountService.dll"]

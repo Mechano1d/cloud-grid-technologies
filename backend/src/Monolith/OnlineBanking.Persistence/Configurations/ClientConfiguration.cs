@@ -22,7 +22,9 @@ internal sealed class ClientConfiguration : IEntityTypeConfiguration<Client>
         builder.Property(c => c.Role).HasColumnName("role").HasConversion<string>().HasMaxLength(32).IsRequired();
         builder.Property(c => c.Status).HasColumnName("status").HasConversion<string>().HasMaxLength(32).IsRequired();
         builder.Property(c => c.StatusReason).HasColumnName("status_reason").HasMaxLength(500);
+        builder.Property(c => c.KycStatus).HasColumnName("kyc_status").HasConversion<string>().HasMaxLength(32).HasDefaultValue(KycStatus.Unverified).IsRequired();
         builder.Property(c => c.CreatedAtUtc).HasColumnName("created_at_utc").IsRequired();
+        builder.Property(c => c.UpdatedAtUtc).HasColumnName("updated_at_utc").IsRequired();
 
         builder.HasIndex(c => c.Email).IsUnique().HasDatabaseName("ux_clients_email");
         builder.HasIndex(c => c.TaxId).IsUnique().HasDatabaseName("ux_clients_tax_id");

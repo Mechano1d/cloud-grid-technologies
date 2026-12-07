@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using OnlineBanking.Module.Accounts.Domain;
 using OnlineBanking.Module.Clients.Domain;
+using OnlineBanking.Module.Notifications.Domain;
 using OnlineBanking.Shared.Time;
 
 namespace OnlineBanking.Persistence.Seeding;
@@ -20,6 +21,8 @@ public static class DevDataSeeder
         IDateTimeProvider dateTimeProvider,
         CancellationToken cancellationToken = default)
     {
+        await SystemReferenceDataSeeder.SeedAsync(dbContext, dateTimeProvider, cancellationToken);
+
         var now = dateTimeProvider.UtcNow;
 
         await EnsureClientAsync(
@@ -105,23 +108,31 @@ public static class DevDataSeeder
             c => c.Id == id || c.Email == email || c.TaxId == taxId,
             cancellationToken);
 
-        if (exists)
+        if (!exists)
         {
-            return;
+            var client = Client.Create(
+                fullName,
+                email,
+                phone,
+                birthDate,
+                taxId,
+                hashPassword(rawPassword),
+                createdAtUtc,
+                role,
+                id).Value;
+
+            await dbContext.Clients.AddAsync(client, cancellationToken);
         }
 
-        var client = Client.Create(
-            fullName,
-            email,
-            phone,
-            birthDate,
-            taxId,
-            hashPassword(rawPassword),
-            createdAtUtc,
-            role,
-            id).Value;
+        var prefExists = await dbContext.ClientNotificationPreferences.AnyAsync(
+            p => p.ClientId == id,
+            cancellationToken);
 
-        await dbContext.Clients.AddAsync(client, cancellationToken);
+        if (!prefExists)
+        {
+            var pref = ClientNotificationPreference.CreateDefault(id, email, phone, true, createdAtUtc);
+            await dbContext.ClientNotificationPreferences.AddAsync(pref, cancellationToken);
+        }
     }
 
     private static async Task EnsureAccountAsync(
@@ -138,12 +149,30 @@ public static class DevDataSeeder
             a => a.Id == id || a.Iban == iban,
             cancellationToken);
 
-        if (exists)
+        if (!exists)
         {
-            return;
+            var account = Account.Open(clientId, iban, currency, initialDeposit, openedAtUtc, id).Value;
+            await dbContext.Accounts.AddAsync(account, cancellationToken);
         }
 
-        var account = Account.Open(clientId, iban, currency, initialDeposit, openedAtUtc, id).Value;
-        await dbContext.Accounts.AddAsync(account, cancellationToken);
+        var limitExists = await dbContext.AccountLimits.AnyAsync(
+            l => l.AccountId == id,
+            cancellationToken);
+
+        if (!limitExists)
+        {
+            var limit = AccountLimit.CreateDefault(id, false, openedAtUtc);
+            await dbContext.AccountLimits.AddAsync(limit, cancellationToken);
+        }
+
+        var ledgerExists = await dbContext.BalanceEntries.AnyAsync(
+            e => e.AccountId == id,
+            cancellationToken);
+
+        if (!ledgerExists && initialDeposit > 0m)
+        {
+            var entry = BalanceEntry.Record(id, null, BalanceEntryType.InitialDeposit, initialDeposit, initialDeposit, openedAtUtc);
+            await dbContext.BalanceEntries.AddAsync(entry, cancellationToken);
+        }
     }
 }

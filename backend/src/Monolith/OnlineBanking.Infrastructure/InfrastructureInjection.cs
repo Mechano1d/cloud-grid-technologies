@@ -2,9 +2,14 @@ using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 using OnlineBanking.Infrastructure.Auth;
+using OnlineBanking.Infrastructure.Http;
+using OnlineBanking.Infrastructure.Messaging;
+using OnlineBanking.Infrastructure.Observability;
+using OnlineBanking.Shared.Events;
 using OnlineBanking.Shared.Time;
 
 namespace OnlineBanking.Infrastructure;
@@ -14,10 +19,17 @@ public static class InfrastructureInjection
     public static IServiceCollection AddInfrastructure(this IServiceCollection services, IConfiguration configuration)
     {
         services.AddSingleton<IDateTimeProvider, SystemDateTimeProvider>();
+        services.TryAddSingleton(new ServiceIdentity("online-banking"));
+        services.TryAddSingleton<BankingMetrics>();
         services.AddHttpContextAccessor();
         services.AddScoped<ICurrentUser, HttpCurrentUser>();
+        services.AddScoped<ICorrelationContext, HttpCorrelationContext>();
         services.AddSingleton<IPasswordHasherService, PasswordHasherService>();
+        services.AddSingleton<IRefreshTokenGenerator, RefreshTokenGenerator>();
         services.AddSingleton<IJwtTokenGenerator, JwtTokenGenerator>();
+        services.Configure<RabbitMqOptions>(configuration.GetSection(RabbitMqOptions.SectionName));
+        services.AddSingleton<IRabbitMqEventPublisher, RabbitMqEventPublisher>();
+        services.AddSingleton<IRabbitMqHealthChecker, RabbitMqHealthChecker>();
 
         var jwtSection = configuration.GetSection(JwtOptions.SectionName);
         services.Configure<JwtOptions>(jwtSection);

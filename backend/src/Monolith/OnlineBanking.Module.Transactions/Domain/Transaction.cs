@@ -3,6 +3,24 @@ using OnlineBanking.Shared.Validation;
 
 namespace OnlineBanking.Module.Transactions.Domain;
 
+public static class TransactionFeeCalculator
+{
+    public const decimal FeeFreeThreshold = 10_000.00m;
+    public const decimal FeeRate = 0.005m;
+    public const decimal MaxFee = 100.00m;
+
+    public static decimal Calculate(decimal amount, bool isSameClient)
+    {
+        if (isSameClient || amount <= FeeFreeThreshold)
+        {
+            return 0m;
+        }
+
+        var fee = Math.Round(amount * FeeRate, 2, MidpointRounding.AwayFromZero);
+        return Math.Min(MaxFee, fee);
+    }
+}
+
 public sealed class Transaction
 {
     private Transaction()
@@ -16,7 +34,10 @@ public sealed class Transaction
         Guid toAccountId,
         string toIban,
         decimal amount,
+        decimal feeAmount,
         string currency,
+        TransactionType type,
+        Guid? categoryId,
         string? description,
         string? idempotencyKey,
         DateTimeOffset createdAtUtc)
@@ -27,9 +48,11 @@ public sealed class Transaction
         ToAccountId = toAccountId;
         ToIban = toIban;
         Amount = amount;
+        FeeAmount = feeAmount;
         Currency = currency;
         Status = TransactionStatus.Pending;
-        Type = TransactionType.InternalTransfer;
+        Type = type;
+        CategoryId = categoryId;
         Description = description;
         IdempotencyKey = idempotencyKey;
         CreatedAtUtc = createdAtUtc;
@@ -41,9 +64,11 @@ public sealed class Transaction
     public Guid ToAccountId { get; private set; }
     public string ToIban { get; private set; } = string.Empty;
     public decimal Amount { get; private set; }
+    public decimal FeeAmount { get; private set; }
     public string Currency { get; private set; } = string.Empty;
     public TransactionStatus Status { get; private set; }
     public TransactionType Type { get; private set; }
+    public Guid? CategoryId { get; private set; }
     public string? Description { get; private set; }
     public string? IdempotencyKey { get; private set; }
     public string? FailureCode { get; private set; }
@@ -62,7 +87,10 @@ public sealed class Transaction
         string? description,
         string? idempotencyKey,
         DateTimeOffset createdAtUtc,
-        Guid? id = null)
+        Guid? id = null,
+        TransactionType type = TransactionType.InternalTransfer,
+        Guid? categoryId = null,
+        decimal feeAmount = 0m)
     {
         if (initiatedByClientId == Guid.Empty || fromAccountId == Guid.Empty || toAccountId == Guid.Empty)
         {
@@ -90,6 +118,13 @@ public sealed class Transaction
             return Result.Failure<Transaction>(DomainError.Validation(
                 "Transactions.InvalidAmount",
                 "Transfer amount must be greater than zero with at most 2 decimal places."));
+        }
+
+        if (!MoneyValidation.IsValidNonNegativeAmount(feeAmount))
+        {
+            return Result.Failure<Transaction>(DomainError.Validation(
+                "Transactions.InvalidFeeAmount",
+                "Fee amount must be non-negative with at most 2 decimal places."));
         }
 
         if (string.IsNullOrWhiteSpace(currency))
@@ -122,7 +157,10 @@ public sealed class Transaction
             toAccountId,
             toIban.Trim().ToUpperInvariant(),
             amount,
+            feeAmount,
             currency.Trim().ToUpperInvariant(),
+            type,
+            categoryId,
             trimmedDescription,
             trimmedKey,
             createdAtUtc);

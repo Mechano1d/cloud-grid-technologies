@@ -1,0 +1,27 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  name: banking-secrets
+  namespace: banking
+type: Opaque
+stringData:
+  POSTGRES_USER: "banking_user"
+  POSTGRES_PASSWORD: "ChangeMeProdPassword2026!"
+  RABBITMQ_USER: "banking_mq"
+  RABBITMQ_PASSWORD: "ChangeMeRabbitPassword2026!"
+  JWT_SECRET_KEY: "replace_with_a_32_char_minimum_secret_key_2026!"
+  INTERNAL_API_KEY: "replace_with_16_char_internal_key!"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: banking-config
+  namespace: banking
+data:
+  ASPNETCORE_ENVIRONMENT: "Production"
+  RabbitMq__Host: "rabbitmq"
+  RabbitMq__Port: "5672"
+  Services__ClientServiceUrl: "http://client-service:8080"
+  Services__AccountServiceUrl: "http://account-service:8080"
+  Services__TransactionServiceUrl: "http://transaction-service:8080"
+  Services__NotificationServiceUrl: "http://notification-service:8080"
