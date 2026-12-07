@@ -2,9 +2,9 @@ name: Lab 4 CI/CD — Test, Build & Deploy to k3s
 
 on:
   push:
-    branches: [main]
+    branches: [development]
   pull_request:
-    branches: [main]
+    branches: [development]
 
 env:
   REGISTRY: ghcr.io
